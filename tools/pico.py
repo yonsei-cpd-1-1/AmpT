@@ -4,7 +4,8 @@
 
     setup         arduino-cli로 보드 코어 · 라이브러리 설치 (처음 한 번)
     doctor        설치 · 연결 상태 점검
-    flash bench   책상 시험 스케치 (firmware/bench)
+    flash bench   책상 시험 스케치 (firmware/bench, 2차 핀)
+    flash bench3  3차 벤치 시험 펌웨어 (firmware/bench3, 3차 핀 — 핀 깜박 · 축 · HX711 · 입력 · 홀 · 서보)
     flash desk    본 펌웨어, 책상 시험 모드 (PUSH 위치 제한 30 mm, DESK_TEST)
     flash ampt    본 펌웨어 (기구에 달 때)
     term          시리얼 창 — 명령 치고 Enter, 끝내기 Ctrl+]
@@ -40,6 +41,7 @@ CORE = ("rp2040:rp2040", "6.3.0")
 LIBS = (("AccelStepper", "1.64"), ("HX711", "0.6.3"))
 BUILDS = {
     "bench": ("firmware/bench", "bench.ino.uf2", []),
+    "bench3": ("firmware/bench3", "bench3.ino.uf2", []),
     "desk": ("firmware/ampt", "ampt.ino.uf2", ["--build-property", "compiler.cpp.extra_flags=-DDESK_TEST"]),
     "ampt": ("firmware/ampt", "ampt.ino.uf2", []),
 }
@@ -133,7 +135,7 @@ def reboot_to_bootsel():
 
 def flash(kind: str):
     if kind not in BUILDS:
-        fail("flash 뒤에 bench · desk · ampt 중 하나")
+        fail("flash 뒤에 bench · bench3 · desk · ampt 중 하나")
     name = board()
     drive = uf2_drive()
     if drive and BOARDS[name][1] != drive_chip(drive):  # 새 Pico를 BOOTSEL로 꽂음 → 칩에 맞춘다

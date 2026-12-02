@@ -52,6 +52,7 @@ bash ~/AmpT/tools/pi_shoot.sh 5ml_000                        # (Pi에서) Pi 카
 
 # 펌웨어 — 처음 한 번은 BOOTSEL을 누른 채 USB를 꽂는다. 기구에 달 때는 bench로 방향을 본 뒤 ampt (desk 금지)
 tools/pico.sh flash bench    # 책상 시험 스케치 (스위치 · 모터 n바퀴 · 로드셀 보정)
+tools/pico.sh flash bench3   # 3차(v3.9c) 핀 벤치 시험 — 핀 깜박 · 축 조그 · HX711 · 입력 · 홀 · 서보 (HELP)
 tools/pico.sh flash desk     # 본 펌웨어, 책상 모드 (-DDESK_TEST: PUSH 위치 제한 30 mm)
 tools/pico.sh flash ampt     # 본 펌웨어
 tools/pico.sh term           # 시리얼 창 — HOME, STATUS 등을 직접 쳐 보기, 끝내기 Ctrl+]

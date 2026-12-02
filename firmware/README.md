@@ -7,6 +7,7 @@ Pico 2 제어 코드 (Arduino C++). 모터·로드셀·스위치·안전 정지�
 | `ampt/ampt.ino` | 명령 받기, 축별 동작, 안전 정지 |
 | `ampt/config.h` | 핀 · 스텝/mm(2133.3) · 정지값(43 N) 등 숫자 전부. `TODO` = 실측 전 |
 | `ampt/break_detector.h` | 파단 판정 (힘 급락 → 파단, 43 N → 안 깨짐). 아두이노와 무관한 순수 C++ |
+| `bench3/bench3.ino` | **3차(v3.9c) 핀** 벤치 시험 — 핀 깜박(`PINS GO` · `BLINK`), 5축 조그 · T2 왕복, HX711 직선 맞춤(`PT` · `FIT` · `NOISE`), 원점 · 리드 입력 로그(`IO` · `SAFE`), 홀(`HALL`), 서보(`SERVO` · `SWEEP`). `tools/pico.sh flash bench3`, 명령은 `HELP`. USB와 UART(GP0 · GP1) 둘 다에서 받음 |
 | `test/test_break_detector.cpp` | 노트북에서 파단 판정 시험 |
 | `bench/bench.ino` | 책상 시험 스케치 — 스위치 상태, 모터 n바퀴 · 연속 회전(전류 맞추기), 로드셀 영점 · 보정값. 핀은 `config.h`와 같게. 로드셀이 이상하면 `lc` 줄 끝에 `SATURATED`(선 · 보드 문제)가 붙거나 `no data from HX711`(DT · SCK 배선)이 나온다 |
 
