@@ -1,10 +1,12 @@
 # firmware
 
-Pico 2 제어 코드 (Arduino C++). 모터·로드셀·스위치·안전 정지를 맡는다. 명령은 `docs/protocol.md`.
+Pico 2 제어 코드 (Arduino C++). 모터·로드셀·스위치·안전 정지를 맡는다. 명령은 3차 `docs/protocol3.md`, 2차 `docs/protocol.md`. 표 아래 설명은 2차 시제품 것이다.
 
 | 파일 | 내용 |
 |---|---|
-| `ampt/ampt.ino` | 명령 받기, 축별 동작, 안전 정지 |
+| `ampt3/` | **3차(v3.9c) 본 펌웨어** — `ampt3.ino`(하드웨어 층: 코어 1 스텝 발생기 · 출력 버퍼 · 워치독) · `machine.h`(논리 전체: 작업 상태기계 HOME · RAIL · ZSET · SERVO · ALIGN · BREAK · PROBE, 인터록, 앞문 · 홀 감시, 설정 저장 — 아두이노 없는 순수 C++) · `config.h`(핀 · 스텝/mm · 고칠 수 있는 값 전부, 빈칸 = 기계에서 재서 채움). `tools/pico.sh flash ampt3`, 명령은 `docs/protocol3.md` |
+| `test/sim_ampt3.cpp` | 맥에서 `ampt3/machine.h`를 가짜 기계(스위치 · 홀 자석 · 앰플 힘 곡선 · 부딪힘 검사)에 물려 돌리는 시험. `machine.h`를 고치면 먼저 돌린다 |
+| `ampt/ampt.ino` | (2차 시제품) 명령 받기, 축별 동작, 안전 정지 |
 | `ampt/config.h` | 핀 · 스텝/mm(2133.3) · 정지값(43 N) 등 숫자 전부. `TODO` = 실측 전 |
 | `ampt/break_detector.h` | 파단 판정 (힘 급락 → 파단, 43 N → 안 깨짐). 아두이노와 무관한 순수 C++ |
 | `bench3/bench3.ino` | **3차(v3.9c) 핀** 벤치 시험 — 핀 깜박(`PINS GO` · `BLINK`), 5축 조그 · T2 왕복, HX711 직선 맞춤(`PT` · `FIT` · `NOISE`), 원점 · 리드 입력 로그(`IO` · `SAFE`), 홀(`HALL`), 서보(`SERVO` · `SWEEP`). `tools/pico.sh flash bench3`, 명령은 `HELP`. USB와 UART(GP0 · GP1) 둘 다에서 받음 |
@@ -20,4 +22,4 @@ Pico 2 제어 코드 (Arduino C++). 모터·로드셀·스위치·안전 정지�
 - 덮개 · 비상정지 스위치가 없으면 늘 정지 상태가 되므로 `IGNORE_SAFETY_INPUTS = true`로 시작한다. **스위치를 달면 false.** 이 값은 `ampt` · `desk` 빌드 모두 같다.
 - 정지 명령이 없다. 멈추려면 12 V와 Pico USB를 둘 다 뽑는다. `RESET`은 도는 동작을 멈추지 못한다.
 
-라이브러리: AccelStepper 1.64, HX711 0.6.3 (Rob Tillaart). `tools/pico.sh setup`이 설치한다.
+라이브러리: AccelStepper 1.64 (2차만), HX711 0.6.3 (Rob Tillaart). `tools/pico.sh setup`이 설치한다. `ampt3`가 쓰는 Servo · EEPROM은 보드 코어에 들어 있다.

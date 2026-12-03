@@ -8,11 +8,11 @@ OPC 유리 앰플을 한 개씩 자동으로 굽혀 따고, 파편은 그 자리
 
 | 폴더 | 내용 | 언어 |
 |---|---|---|
-| `firmware/` | Pico 2 제어 코드 — Z · X 스텝모터, 회전 28BYJ, 클램프 N20, 로드셀, 안전 | Arduino C++ |
+| `firmware/` | Pico 2 제어 코드 — **3차 `ampt3`** (스텝 5축 · 서보 · 로드셀 · 홀 · 앞문, 맥 시뮬레이터 시험 포함) · 3차 벤치 시험 `bench3` · 2차 `ampt`(Z · X 스텝모터, 회전 28BYJ, 클램프 N20) | Arduino C++ |
 | `vision/` | OPC 점·규격 인식 | Python + OpenCV |
 | `main/` | Pi에서 도는 전체 순서 프로그램 | Python |
 | `tools/` | Pico 굽기 · 시리얼 창 · 촬영 스크립트 | Python · 셸 |
-| `docs/` | 핀 배치표(`pins.md`), 통신 명령표(`protocol.md`), 시험 기록(`testlog.md`), **사용 가이드(`AmpT_사용가이드.pdf`)** | — |
+| `docs/` | 3차 명령표(`protocol3.md`), 2차 핀 배치표(`pins.md`) · 명령표(`protocol.md`), 시험 기록(`testlog.md`), **사용 가이드(`AmpT_사용가이드.pdf`, 2차)** | — |
 
 ## 처음 세팅
 
@@ -42,6 +42,7 @@ py -3 -m venv .venv
 # 시험
 .venv/bin/python -m pytest vision/tests main/tests           # 비전 (가짜 앰플 그림) · Pico 응답 대기
 clang++ -std=c++17 firmware/test/test_break_detector.cpp -o /tmp/tb && /tmp/tb   # 파단 판정
+clang++ -std=c++17 -O1 firmware/test/sim_ampt3.cpp -o /tmp/sim_ampt3 && /tmp/sim_ampt3   # 3차 본 펌웨어를 가짜 기계로 (-v = 주고받는 줄 전부)
 
 # 비전
 .venv/bin/python vision/live.py --list                       # 카메라 번호 찾기 (아이폰 연속성 카메라 포함)
@@ -53,8 +54,10 @@ bash ~/AmpT/tools/pi_shoot.sh 5ml_000                        # (Pi에서) Pi 카
 # 펌웨어 — 처음 한 번은 BOOTSEL을 누른 채 USB를 꽂는다. 기구에 달 때는 bench로 방향을 본 뒤 ampt (desk 금지)
 tools/pico.sh flash bench    # 책상 시험 스케치 (스위치 · 모터 n바퀴 · 로드셀 보정)
 tools/pico.sh flash bench3   # 3차(v3.9c) 핀 벤치 시험 — 핀 깜박 · 축 조그 · HX711 · 입력 · 홀 · 서보 (HELP)
-tools/pico.sh flash desk     # 본 펌웨어, 책상 모드 (-DDESK_TEST: PUSH 위치 제한 30 mm)
-tools/pico.sh flash ampt     # 본 펌웨어
+tools/pico.sh flash ampt3    # 3차(v3.9c) 본 펌웨어 — 명령은 docs/protocol3.md (처음엔 1절 「빈칸 채우기」부터)
+tools/pico.sh build ampt3    # Pico 없이 컴파일만
+tools/pico.sh flash desk     # 2차 본 펌웨어, 책상 모드 (-DDESK_TEST: PUSH 위치 제한 30 mm)
+tools/pico.sh flash ampt     # 2차 본 펌웨어
 tools/pico.sh term           # 시리얼 창 — HOME, STATUS 등을 직접 쳐 보기, 끝내기 Ctrl+]
 
 # 전체 순서 (부품 없이 가짜 Pico로)
@@ -63,7 +66,8 @@ tools/pico.sh term           # 시리얼 창 — HOME, STATUS 등을 직접 쳐 
 .venv/bin/python main/cycle.py --port auto --dual --size 5ml --back <역광.jpg> --bg <빈칸.jpg>   # 2차 발표 시연: 촬영 자리 · 파단 자리 동시 (파단 자리 앰플은 따로, 점은 손으로)
 ```
 
-- 숫자(스텝/mm, 정지값 43 N, 핀 등)는 `firmware/ampt/config.h`, 비전 조정값은 `vision/config.py`에 모았다. `TODO`는 실측 · 확인 전 값. `firmware/bench/bench.ino`는 같은 핀을 따로 적고, 앰플 치수는 `vision/specs.py`, 카메라 각도는 `main/cycle.py`에 있다.
+- 3차 숫자(핀 · 스텝/mm · 속도 · 크기별 값)는 `firmware/ampt3/config.h` — 기계에서 `SET` · `SAVE`로 바꾼 값은 그 Pico 플래시에만 있으니 굳으면 이 파일에 옮긴다.
+- 2차 숫자(스텝/mm, 정지값 43 N, 핀 등)는 `firmware/ampt/config.h`, 비전 조정값은 `vision/config.py`에 모았다. `TODO`는 실측 · 확인 전 값. `firmware/bench/bench.ino`는 같은 핀을 따로 적고, 앰플 치수는 `vision/specs.py`, 카메라 각도는 `main/cycle.py`에 있다.
 - 시험 사진(`vision/samples/`)은 저장소에 들어 있다. 로그(`logs/`)와 판별 그림(`vision/samples/debug/`)은 올리지 않는다.
 
 ## 규칙

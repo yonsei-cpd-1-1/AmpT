@@ -7,7 +7,9 @@
     flash bench   책상 시험 스케치 (firmware/bench, 2차 핀)
     flash bench3  3차 벤치 시험 펌웨어 (firmware/bench3, 3차 핀 — 핀 깜박 · 축 · HX711 · 입력 · 홀 · 서보)
     flash desk    본 펌웨어, 책상 시험 모드 (PUSH 위치 제한 30 mm, DESK_TEST)
-    flash ampt    본 펌웨어 (기구에 달 때)
+    flash ampt    2차 본 펌웨어 (2차 시제품 핀 — 기록용)
+    flash ampt3   3차 본 펌웨어 (firmware/ampt3, v3.9c — HOME · RAIL · ZSET · SERVO · ALIGN · BREAK, docs/protocol3.md)
+    build <종류>  컴파일만 (Pico 없이 확인)
     term          시리얼 창 — 명령 치고 Enter, 끝내기 Ctrl+]
     board [이름]  보드 종류 보기 · 바꾸기: pico2 (기본) · pico2w · pico · picow
 
@@ -44,6 +46,7 @@ BUILDS = {
     "bench3": ("firmware/bench3", "bench3.ino.uf2", []),
     "desk": ("firmware/ampt", "ampt.ino.uf2", ["--build-property", "compiler.cpp.extra_flags=-DDESK_TEST"]),
     "ampt": ("firmware/ampt", "ampt.ino.uf2", []),
+    "ampt3": ("firmware/ampt3", "ampt3.ino.uf2", []),
 }
 WINDOWS = sys.platform == "win32"
 
@@ -133,9 +136,23 @@ def reboot_to_bootsel():
         print("  포트를 못 열었다 — 시리얼 창이 열려 있으면 닫고 같은 명령을 다시")
 
 
+def compile_only(kind: str):
+    if kind not in BUILDS:
+        fail("build 뒤에 " + " · ".join(BUILDS) + " 중 하나")
+    sketch, uf2_name, extra = BUILDS[kind]
+    name = board()
+    out = ROOT / "build" / name / kind
+    args = ["compile", "--fqbn", BOARDS[name][0], "--output-dir", str(out), *extra, sketch]
+    if WINDOWS:
+        args += ["--build-path", str(out / "work")]
+    if arduino(*args).returncode != 0:
+        fail("컴파일 실패")
+    print(f"✓ 컴파일됨: {(out / uf2_name).relative_to(ROOT)} ({name})")
+
+
 def flash(kind: str):
     if kind not in BUILDS:
-        fail("flash 뒤에 bench · bench3 · desk · ampt 중 하나")
+        fail("flash 뒤에 " + " · ".join(BUILDS) + " 중 하나")
     name = board()
     drive = uf2_drive()
     if drive and BOARDS[name][1] != drive_chip(drive):  # 새 Pico를 BOOTSEL로 꽂음 → 칩에 맞춘다
@@ -245,6 +262,8 @@ def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "flash":
         flash(sys.argv[2] if len(sys.argv) > 2 else "")
+    elif cmd == "build":
+        compile_only(sys.argv[2] if len(sys.argv) > 2 else "")
     elif cmd == "term":
         term()
     elif cmd == "setup":

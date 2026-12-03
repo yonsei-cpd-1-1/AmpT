@@ -1,0 +1,1486 @@
+// AmpT 3차 본 펌웨어의 논리 — 아두이노에 의존하지 않는 순수 C++.
+// Pico에서는 ampt3.ino가, 맥에서는 firmware/test/sim_ampt3.cpp(가짜 기계)가 아래 hal_* 함수를 만들어 준다.
+// 구조 (③-B 7절): 스텝 펄스는 하드웨어 층(코어 1)이 ax[].inc를 보고 만들고,
+// 여기서는 1 ms마다 입력 · 안전 → 작업 상태기계 → 속도 계획 순서로 한 걸음씩 간다. 기다리며 막는 코드는 없다.
+#pragma once
+#include <ctype.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "break_detector.h"
+#include "config.h"
+
+// ───────────── 하드웨어 층이 만들어 주는 것 ─────────────
+enum { SW_X, SW_Z, SW_CL, SW_DOOR, NSW };
+enum { P_USB = 1, P_UART = 2, P_BOTH = 3 };
+void hal_dir(int ax, bool level);    // DIR 핀
+void hal_en(int group, bool on);     // 0 = EN A (X · Z · 클램프 · 회전), 1 = EN B (순환)
+bool hal_switch(int k);              // true = HIGH: KW11 눌림(선 빠짐), 앞문 열림(선 빠짐)
+int hal_hall();                      // 홀 ADC 0~4095
+bool hal_lc_ready();                 // HX711에 새 값이 있나
+long hal_lc_read();
+void hal_servo_us(int us);
+void hal_servo_off();
+void hal_write(int port, const char* s);
+bool hal_store_read(uint8_t* buf, int n);
+bool hal_store_write(const uint8_t* buf, int n);
+
+// ───────────── 설정 표 ─────────────
+enum CfgKey {
+#define X(name, def, lo, hi, keep, desc) K_##name,
+  CFG_LIST(X)
+#undef X
+      NKEY
+};
+struct CfgInfo {
+  const char* name;
+  float def, lo, hi;
+  bool keep;
+  const char* desc;
+};
+static const CfgInfo CFG[NKEY] = {
+#define X(name, def, lo, hi, keep, desc) {#name, def, lo, hi, keep != 0, desc},
+    CFG_LIST(X)
+#undef X
+};
+
+struct AxInfo {
+  const char* name;
+  const char* unit;
+  float spu;        // 스텝/단위
+  uint8_t en;       // EN 묶음
+  int8_t sw;        // 원점 스위치 번호, -1 = 없음
+  int8_t homeDir;   // 스위치가 있는 쪽 (+1 · -1)
+  uint8_t kDir, kV, kA;
+};
+static const AxInfo AXI[NAX] = {
+    {"x", "mm", SPU_X, 0, SW_X, -1, K_dir_x, K_x_v, K_x_a},
+    {"z", "mm", SPU_Z, 0, SW_Z, -1, K_dir_z, K_z_v, K_z_a},
+    {"cl", "mm", SPU_CL, 0, SW_CL, +1, K_dir_cl, K_cl_v, K_cl_a},
+    {"rail", "mm", SPU_RAIL, 1, -1, 0, K_dir_rail, K_rail_v, K_rail_a},
+    {"rot", "deg", SPU_ROT, 0, -1, 0, K_dir_rot, K_rot_v, K_rot_a},
+};
+static const int SIZES[4] = {1, 2, 5, 10};
+static const uint8_t KZ[4] = {K_z_1, K_z_2, K_z_5, K_z_10};
+static const uint8_t KCL[4] = {K_cl_1, K_cl_2, K_cl_5, K_cl_10};
+static const uint8_t KXT[4] = {K_x_touch_1, K_x_touch_2, K_x_touch_5, K_x_touch_10};
+static const uint8_t KCR[8] = {K_cr_1, K_cr_1, K_cr_2, K_cr_3, K_cr_4, K_cr_5, K_cr_6, K_cr_7};  // [0]은 안 씀 (요람 0 = 기준)
+
+struct Axis {
+  volatile int32_t pos;   // 스텝 발생기만 쓴다 (센 스텝)
+  volatile int32_t tgt;
+  volatile uint32_t inc;  // 0 = 멈춤. 틱마다 phase에 더해 넘치면 한 스텝
+  volatile int8_t sgn;
+  uint32_t phase;         // 스텝 발생기만
+  float hz, cruiseHz, accHz;
+  bool moving;
+};
+
+struct Job {
+  const char* name;
+  uint8_t st;    // 0 = 쉼
+  int32_t id;    // #n, 없으면 -1
+  uint8_t port;
+};
+
+struct Machine {
+  static constexpr float INC_PER_HZ = 4294967296.0f * TICK_US / 1e6f;
+  static constexpr float VMIN_HZ = 100.0f;
+
+  float cfg[NKEY];
+  Axis ax[NAX];
+  int32_t zero[NAX];     // 논리 위치 0에 해당하는 pos (pos는 다른 코어가 쓰므로 고치지 않고 이 값만 옮긴다)
+  bool homed[NAX];
+  Job* owner[NAX];
+  struct { bool on; uint8_t cnt; } sw[NSW];
+  bool enOn[2];
+  uint32_t enALast;
+  bool stopped;
+  char stopWhy[24];
+  uint32_t nowMs, lastUs;
+  bool started, bootWdt;
+  int bootSaved;
+  volatile bool doorIgnore;       // 코어 1의 빠른 문 차단이 본다
+  volatile bool doorTrip;         // 코어 1이 문 열림(2 ms)으로 펄스를 끊었음 → 코어 0이 문 열림으로 처리하고 내린다
+  volatile uint32_t tickMaxUs;    // 하드웨어 층이 채움 (스텝 발생기 한 틱 최대 시간)
+  uint32_t loopMaxUs;
+
+  Job jHome, jRail, jZset, jServo, jAlign, jBreak, jMove[NAX];
+  Job* jobs[6 + NAX];
+  static const int NJOBS = 6 + NAX;
+
+  // 원점
+  enum { HS_X, HS_CL, HS_Z, HS_ZUP, HS_SERVO, HS_RAIL };
+  uint8_t hSeq[6], hN, hIdx, hPh, hTries;
+  uint32_t hT;
+  char hWhy[120];
+  int hMin, hMax;
+  int32_t hIn, hOut, hCenter;
+  bool hInWin, hOutSet;
+  // 레일 · 홀
+  int32_t railCell;
+  int hallRaw, hallBase;
+  bool hallBaseOk, hallIn;
+  int32_t hallHalfW, hallLastLap, hallExitPos;
+  float hallLastErr;
+  bool hallStream;
+  int hallStreamBase;
+  // 서보
+  uint8_t svState, svWant;   // 0 = 모름, 1 = 1 mL 자리, 2 = 그 밖
+  uint32_t svT;
+  bool svOffPend;            // 서보 펄스 끊기를 모든 축이 멈출 때까지 미룸 (끊는 데 최대 20 ms 걸려 그동안 감시가 멈춘다)
+  // 로드셀
+  long lcRaw;
+  uint32_t lcLastMs, lcRateT0;
+  int lcCount;
+  float lcRate;
+  bool lcSat, lcStream, lcSeen;
+  bool lcBad;                // 값이 굳음: 너무 빨리 들어오거나(선 빠짐 · DT 단락) 같은 값이 이어짐
+  long lcPrevRaw;
+  uint8_t lcFastN, lcSameN;
+  double lcZero, lcSum, manSum;
+  int lcN, manN;
+  uint32_t manEnd;
+  uint8_t manPort;
+  int32_t manId;
+  uint32_t streamT;
+  // 파단
+  enum { B_CLOSE = 1, B_PUSH, B_BACK };
+  enum { R_NONE, R_OK, R_FMAX, R_LIMIT, R_LOADCELL, R_SIGN, R_EARLY, R_PROBE, R_NOTOUCH };
+  BreakDetector det{1, 1, 0.5f, 1};
+  int bSize;
+  bool bTareOn, bTouched, bWaiting, bProbe, bXLost;
+  double bTareSum, bTare, bBase;
+  int bTareN;
+  uint32_t bT0, bWaitT, bLcTimeout;
+  float bStartX, bTouchX, bEndX, bPeak, bLastF;
+  uint8_t bRes;
+  // 손 이동
+  char mName[NAX][5];
+  bool mGuard;
+  double mBase;
+
+  // ───────────── 출력 ─────────────
+  void emit(int port, const char* fmt, ...) {
+    char b[240];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof(b) - 1, fmt, ap);
+    va_end(ap);
+    size_t n = strlen(b);
+    b[n] = '\n';
+    b[n + 1] = 0;
+    hal_write(port, b);
+  }
+
+  // 명령에 대한 답. UART로 온 명령의 답은 USB에도 보여 준다 (맥에서 지켜볼 수 있게).
+  void reply(int port, int32_t id, const char* fmt, ...) {
+    char b[240];
+    int n = 0;
+    if (id >= 0) n = snprintf(b, sizeof(b), "#%ld ", (long)id);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b + n, sizeof(b) - n - 32, fmt, ap);
+    va_end(ap);
+    if (!strncmp(b + n, "OK", 2)) {
+      if (cfg[K_door_ignore] > 0.5f) strcat(b, " !DOOR_IGNORE");
+      if (cfg[K_lock_ignore] > 0.5f) strcat(b, " !LOCK_IGNORE");
+    }
+    strcat(b, "\n");
+    hal_write(port == P_UART ? P_BOTH : port, b);
+  }
+
+  // ───────────── 설정 ─────────────
+  static bool same(float a, float b) { return (isnan(a) && isnan(b)) || a == b; }
+  static uint32_t hashName(const char* s) {
+    uint32_t h = 2166136261u;
+    while (*s) h = (h ^ (uint8_t)*s++) * 16777619u;
+    return h;
+  }
+  int findKey(const char* s) {
+    for (int k = 0; k < NKEY; k++)
+      if (!strcmp(s, CFG[k].name)) return k;
+    return -1;
+  }
+  bool blank(int k) { return isnan(cfg[k]); }
+  void applyFlags() { doorIgnore = cfg[K_door_ignore] > 0.5f; }
+
+  static const uint32_t STORE_MAGIC = 0x33504D41;  // "AMP3"
+  static const int STORE_BYTES = 8 + NKEY * 8;
+  int loadStore() {
+    uint8_t buf[STORE_BYTES];
+    if (!hal_store_read(buf, STORE_BYTES)) return -1;
+    uint32_t magic;
+    uint16_t n, sum;
+    memcpy(&magic, buf, 4);
+    memcpy(&n, buf + 4, 2);
+    memcpy(&sum, buf + 6, 2);
+    if (magic != STORE_MAGIC || n > NKEY) return -1;
+    uint16_t s = 0;
+    for (int i = 0; i < n * 8; i++) s = s * 31 + buf[8 + i];
+    if (s != sum) return -1;
+    int used = 0;
+    for (int i = 0; i < n; i++) {
+      uint32_t h;
+      float v;
+      memcpy(&h, buf + 8 + i * 8, 4);
+      memcpy(&v, buf + 12 + i * 8, 4);
+      for (int k = 0; k < NKEY; k++)
+        if (CFG[k].keep && hashName(CFG[k].name) == h && v >= CFG[k].lo && v <= CFG[k].hi) {
+          cfg[k] = v;
+          used++;
+        }
+    }
+    return used;
+  }
+  int saveStore() {
+    uint8_t buf[STORE_BYTES];
+    memset(buf, 0xFF, sizeof(buf));
+    uint16_t n = 0;
+    for (int k = 0; k < NKEY; k++) {
+      if (!CFG[k].keep || same(cfg[k], CFG[k].def) || isnan(cfg[k])) continue;
+      uint32_t h = hashName(CFG[k].name);
+      memcpy(buf + 8 + n * 8, &h, 4);
+      memcpy(buf + 12 + n * 8, &cfg[k], 4);
+      n++;
+    }
+    uint16_t s = 0;
+    for (int i = 0; i < n * 8; i++) s = s * 31 + buf[8 + i];
+    uint32_t magic = STORE_MAGIC;
+    memcpy(buf, &magic, 4);
+    memcpy(buf + 4, &n, 2);
+    memcpy(buf + 6, &s, 2);
+    return hal_store_write(buf, STORE_BYTES) ? n : -1;
+  }
+  void listBlank(char* out, size_t cap) {
+    out[0] = 0;
+    for (int k = 0; k < NKEY; k++)
+      if (blank(k) && strlen(out) + strlen(CFG[k].name) + 2 < cap) {
+        if (out[0]) strcat(out, ",");
+        strcat(out, CFG[k].name);
+      }
+    if (!out[0]) strcpy(out, "-");
+  }
+
+  // ───────────── 시작 ─────────────
+  void begin(bool watchdogReboot = false) {
+    memset((void*)ax, 0, sizeof(ax));
+    for (int k = 0; k < NKEY; k++) cfg[k] = CFG[k].def;
+    int loaded = loadStore();
+    applyFlags();
+    Job* list[NJOBS] = {&jHome, &jRail, &jZset, &jServo, &jAlign, &jBreak,
+                        &jMove[0], &jMove[1], &jMove[2], &jMove[3], &jMove[4]};
+    static const char* names[6] = {"HOME", "RAIL", "ZSET", "SERVO", "ALIGN", "BREAK"};
+    for (int i = 0; i < NJOBS; i++) {
+      jobs[i] = list[i];
+      jobs[i]->st = 0;
+      jobs[i]->id = -1;
+      jobs[i]->port = P_USB;
+      jobs[i]->name = i < 6 ? names[i] : "MOVE";
+    }
+    for (int i = 0; i < NAX; i++) {
+      zero[i] = 0;
+      homed[i] = false;
+      owner[i] = nullptr;
+    }
+    for (int k = 0; k < NSW; k++) {
+      sw[k].on = hal_switch(k);
+      sw[k].cnt = 0;
+    }
+    enOn[0] = enOn[1] = false;
+    hal_en(0, false);
+    hal_en(1, false);
+    hal_servo_off();
+    enALast = 0;
+    nowMs = 0;
+    lastUs = 0;
+    started = false;
+    tickMaxUs = 0;
+    loopMaxUs = 0;
+    railCell = 0;
+    hallRaw = hallBase = 0;
+    hallBaseOk = hallIn = hallStream = false;
+    hallHalfW = hallLastLap = hallExitPos = 0;
+    hallLastErr = 0;
+    svState = svWant = 0;
+    lcRaw = 0;
+    lcLastMs = lcRateT0 = 0;
+    lcCount = 0;
+    lcRate = 0;
+    lcSat = lcStream = lcSeen = lcBad = false;
+    lcPrevRaw = 0;
+    lcFastN = lcSameN = 0;
+    svOffPend = false;
+    doorTrip = false;
+    lcZero = lcSum = manSum = 0;
+    lcN = manN = 0;
+    manEnd = 0;
+    streamT = 0;
+    bRes = R_NONE;
+    // 문이 열린 채 켜졌으면 열렸던 것으로 본다 (닫고 RESUME)
+    stopped = sw[SW_DOOR].on;
+    strcpy(stopWhy, stopped ? "DOOR" : "");
+    bootWdt = watchdogReboot;
+    bootSaved = loaded < 0 ? 0 : loaded;
+    hello(P_BOTH);
+  }
+  // 켜졌을 때, 그리고 USB 창이 새로 붙을 때 한 줄
+  void hello(int port) {
+    char nb[200];
+    listBlank(nb, sizeof(nb));
+    emit(port, "READY %s %s%s SAVED=%d NOCAL=%s%s%s (HELP)", FW_NAME, FW_VERSION, bootWdt ? " WDT" : "", bootSaved, nb,
+         stopped ? " STOPPED=" : "", stopped ? stopWhy : "");
+  }
+
+  // ───────────── 축 ─────────────
+  float posU(int i) { return (float)(ax[i].pos - zero[i]) / AXI[i].spu; }
+  bool axIdle(int i) { return !ax[i].moving && !owner[i]; }
+
+  void setEn(int g, bool on) {
+    if (enOn[g] == on) return;
+    enOn[g] = on;
+    hal_en(g, on);
+  }
+
+  void moveSteps(int i, int32_t steps, float vU) {
+    Axis& a = ax[i];
+    if (!steps) return;
+    setEn(AXI[i].en, true);
+    if (AXI[i].en == 0) enALast = nowMs;
+    a.inc = 0;
+    a.sgn = steps > 0 ? 1 : -1;
+    hal_dir(i, (steps > 0) != (cfg[AXI[i].kDir] > 0.5f));
+    a.hz = 0;
+    a.cruiseHz = fminf(fmaxf(vU * AXI[i].spu, 20.0f), MAX_STEP_HZ);
+    a.accHz = cfg[AXI[i].kA] * AXI[i].spu;
+    a.tgt = a.pos + steps;
+    a.moving = true;  // 첫 펄스는 다음 속도 계획(≥ 1 ms 뒤)부터 — DIR · EN이 먼저 자리 잡는다
+  }
+  void moveRel(int i, float dU, float vU) { moveSteps(i, lroundf(dU * AXI[i].spu), vU); }
+  void moveTo(int i, float U, float vU) { moveSteps(i, lroundf(U * AXI[i].spu) + zero[i] - ax[i].pos, vU); }
+  void moveToPos(int i, int32_t p, float vU) { moveSteps(i, p - ax[i].pos, vU); }
+
+  // 입력을 1 ms마다 보므로 문턱을 넘은 순간은 평균 반 틱 전이다 → 그만큼 되돌린 위치
+  int32_t lagPos(int i) { return ax[i].pos - ax[i].sgn * (int32_t)(ax[i].hz * 0.0005f); }
+
+  void halt(int i) {  // 그 자리에서 바로
+    Axis& a = ax[i];
+    a.inc = 0;
+    a.hz = 0;
+    a.moving = false;
+    a.tgt = a.pos;
+  }
+  void softStop(int i) {  // 가속도로 줄여서
+    Axis& a = ax[i];
+    if (!a.moving) return;
+    int32_t d = (int32_t)(a.hz * a.hz / (2.0f * a.accHz)) + 1;
+    int32_t t = a.pos + a.sgn * d;
+    if ((t - a.tgt) * a.sgn < 0) a.tgt = t;
+  }
+
+  void planMotion(float dt) {
+    for (int i = 0; i < NAX; i++) {
+      Axis& a = ax[i];
+      if (!a.moving) continue;
+      int32_t rem = (a.tgt - a.pos) * a.sgn;
+      if (rem <= 0) {
+        a.inc = 0;
+        a.hz = 0;
+        a.moving = false;
+        continue;
+      }
+      float v = a.hz;
+      if (v < a.cruiseHz) v = fminf(v + a.accHz * dt, a.cruiseHz);
+      else v = fmaxf(v - a.accHz * dt, a.cruiseHz);
+      v = fminf(v, sqrtf(2.0f * a.accHz * rem));     // 남은 거리에서 멈출 수 있게
+      v = fmaxf(v, fminf(VMIN_HZ, a.cruiseHz));
+      a.hz = v;
+      a.inc = (uint32_t)(v * INC_PER_HZ);
+    }
+    bool aBusy = false;
+    for (int i = 0; i < NAX; i++)
+      if (AXI[i].en == 0 && (ax[i].moving || owner[i])) aBusy = true;
+    if (aBusy) enALast = nowMs;
+    else if (enOn[0] && nowMs - enALast > (uint32_t)cfg[K_en_idle_ms]) setEn(0, false);  // 쉬는 축은 끔 (M8)
+  }
+
+  // ───────────── 작업 공통 ─────────────
+  void release(Job& j) {
+    j.st = 0;
+    for (int i = 0; i < NAX; i++)
+      if (owner[i] == &j) owner[i] = nullptr;
+  }
+  void done(Job& j, const char* fmt, ...) {
+    char b[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    int port = j.port;
+    int32_t id = j.id;
+    release(j);
+    reply(port, id, "%s", b);
+  }
+  void start(Job& j, int port, int32_t id, uint8_t st = 1) {
+    j.st = st;
+    j.port = port;
+    j.id = id;
+  }
+  void abortJobs(const char* why) {
+    for (int i = 0; i < NJOBS; i++)
+      if (jobs[i]->st) done(*jobs[i], "ERR %s", why);
+  }
+  bool anyJob() {
+    for (int i = 0; i < NJOBS; i++)
+      if (jobs[i]->st) return true;
+    return false;
+  }
+  bool anyMoving() {
+    for (int i = 0; i < NAX; i++)
+      if (ax[i].moving) return true;
+    return false;
+  }
+  void servoOff() {
+    svOffPend = true;
+    if (jServo.st) svState = 0;
+  }
+  void servoUs(int us) {
+    svOffPend = false;
+    hal_servo_us(us);
+  }
+
+  // 그 자리에서 끊음. 빠르게 달리던 축이면 스텝을 잃었을 수 있어 원점을 버린다 (true = 버림)
+  bool haltFast(int i) {
+    bool lost = ax[i].moving && ax[i].hz > HALT_KEEP_HZ && AXI[i].sw >= 0 && homed[i];
+    if (lost) homed[i] = false;
+    halt(i);
+    return lost;
+  }
+  // 달리던 축을 그 자리에서 끊음 — 스텝을 잃었을 수 있어 원점을 버린다 (레일은 다음 k3 통과에서 확인)
+  void hardStop(const char* why, const char* jobWhy) {
+    for (int i = 0; i < NAX; i++) {
+      if (ax[i].moving && AXI[i].sw >= 0) homed[i] = false;
+      halt(i);
+    }
+    servoOff();
+    abortJobs(jobWhy);
+    stopped = true;
+    strncpy(stopWhy, why, sizeof(stopWhy) - 1);
+    stopWhy[sizeof(stopWhy) - 1] = 0;
+  }
+  bool doorOpen() { return sw[SW_DOOR].on && cfg[K_door_ignore] < 0.5f; }
+  bool lockOff() { return cfg[K_lock_ignore] > 0.5f; }
+
+  // ───────────── 입력 · 안전 ─────────────
+  void inputsTick() {
+    if (doorTrip) {  // 3 ms 확인을 못 채운 짧은 열림이라도 코어 1이 이미 펄스를 끊었다 → 다시 달리게 두지 않는다
+      if (cfg[K_door_ignore] < 0.5f && !sw[SW_DOOR].on) {
+        sw[SW_DOOR].on = true;  // 바로 닫혔으면 아래에서 3 ms 뒤 EV DOOR 0
+        sw[SW_DOOR].cnt = 0;
+        hardStop("DOOR", "DOOR");
+        setEn(0, false);
+        if (cfg[K_door_rail_hold] < 0.5f) setEn(1, false);
+        emit(P_BOTH, "EV DOOR 1");
+      }
+      doorTrip = false;  // 축을 다 세운 뒤에 내린다 (아직 열려 있으면 코어 1이 다시 올림)
+    }
+    for (int k = 0; k < NSW; k++) {
+      bool r = hal_switch(k);
+      if (r == sw[k].on) {
+        sw[k].cnt = 0;
+        continue;
+      }
+      if (++sw[k].cnt < SW_DEBOUNCE_MS) continue;
+      sw[k].cnt = 0;
+      sw[k].on = r;
+      if (k == SW_DOOR) {
+        if (cfg[K_door_ignore] > 0.5f) continue;
+        if (r) {
+          hardStop("DOOR", "DOOR");
+          setEn(0, false);
+          if (cfg[K_door_rail_hold] < 0.5f) setEn(1, false);
+        }
+        emit(P_BOTH, "EV DOOR %d", r ? 1 : 0);
+      } else if (r) {
+        // 원점 찾는 중이 아닌데 스위치가 눌림 (또는 선 빠짐) → 그 축 정지, 위치를 못 믿음
+        for (int i = 0; i < NAX; i++) {
+          if (AXI[i].sw != k || !ax[i].moving || owner[i] == &jHome) continue;
+          halt(i);
+          homed[i] = false;
+          Job* j = owner[i];
+          if (j) {
+            for (int m = 0; m < NAX; m++)
+              if (owner[m] == j) softStop(m);
+            done(*j, "ERR LIMIT %s", AXI[i].name);
+          }
+          emit(P_BOTH, "EV LIMIT %s", AXI[i].name);
+        }
+      }
+    }
+  }
+
+  // 요람 0의 자석이 k3를 지날 때마다 (8칸마다) 센 위치와 비교한다.
+  void hallTrack() {
+    if (!hallBaseOk || !homed[AX_RAIL] || owner[AX_RAIL] == &jHome) return;
+    Axis& a = ax[AX_RAIL];
+    int dev = abs(hallRaw - hallBase);
+    const double lap = RAIL_STEPS_PER_CELL * 8.0;
+    if (!hallIn && dev > cfg[K_hall_on]) {
+      hallIn = true;
+      // 서 있을 때, 또는 방금 나온 자리 근처에서 다시 잡힌 것(경계의 잡음)은 비교하지 않는다
+      double logical = (double)(lagPos(AX_RAIL) + a.sgn * hallHalfW - zero[AX_RAIL]);
+      int32_t m = (int32_t)llround(logical / lap);
+      if (!a.moving || labs((long)(a.pos - hallExitPos)) < (long)(30.0f * SPU_RAIL)) {
+        hallLastLap = m;  // 비교는 안 해도 이 바퀴의 자석은 본 것 (안 그러면 지나간 뒤 MISS로 잘못 멈춤)
+        return;
+      }
+      double e = logical - m * lap;              // 센 값 − 실제
+      float eMm = (float)(-e / SPU_RAIL);        // 알릴 때는 실제 − 센 값 (+ = 레일이 센 것보다 앞서 있음)
+      hallLastErr = eMm;
+      hallLastLap = m;
+      if (fabsf(eMm) <= cfg[K_hall_tol]) {
+        int32_t c = (int32_t)llround(e);
+        zero[AX_RAIL] += c;  // 센 위치를 실제에 맞춤
+        if (a.moving) a.tgt += c;
+        emit(P_BOTH, "EV HALL ERR=%.2f", eMm);
+      } else {
+        hardStop("HALL", "HALL");
+        homed[AX_RAIL] = false;
+        emit(P_BOTH, "EV HALL ERR=%.2f STOP", eMm);
+      }
+    } else if (hallIn && dev < cfg[K_hall_off]) {
+      hallIn = false;
+      hallExitPos = a.pos;
+    }
+    if (a.moving && a.sgn > 0 && homed[AX_RAIL]) {  // 자석이 와야 할 자리를 지났는데 못 봄
+      double logical = (double)(a.pos - zero[AX_RAIL]) - hallHalfW - 3.0 * SPU_RAIL;
+      int32_t passed = (int32_t)floor(logical / lap);
+      if (passed > hallLastLap) {
+        hardStop("HALL", "HALL");
+        homed[AX_RAIL] = false;
+        emit(P_BOTH, "EV HALL MISS STOP");
+      }
+    }
+  }
+
+  // ───────────── 원점 ─────────────
+  float homePos(int i) { return i == AX_CL ? cfg[K_cl_home] : 0.0f; }
+  float parkPos(int i) { return i == AX_X ? cfg[K_x_park] : i == AX_Z ? cfg[K_z_park] : cfg[K_cl_open]; }
+  float searchDist(int i) {
+    return (i == AX_X ? cfg[K_x_max] : i == AX_Z ? cfg[K_z_max] : cfg[K_cl_home] - cfg[K_cl_min]) + 3.0f;
+  }
+  bool after(uint32_t t) { return (int32_t)(nowMs - t) >= 0; }
+
+  // 빠르게 닿음 → 물러남 → 천천히 다시 닿음 (그 자리가 기준) → 후퇴 자리. 1 = 끝, -1 = 실패 (hWhy)
+  int homeAxis(int i) {
+    const AxInfo& A = AXI[i];
+    Axis& a = ax[i];
+    bool on = sw[A.sw].on;
+    float d = A.homeDir, fast = cfg[K_home_v], slow = cfg[K_home_slow], back = cfg[K_home_back];
+    switch (hPh) {
+      case 0:
+        homed[i] = false;
+        if (on) {
+          moveRel(i, -d * 5.0f, fast);  // 이미 눌려 있음 → 먼저 벗어남
+          hPh = 1;
+        } else {
+          moveRel(i, d * searchDist(i), fast);
+          hPh = 3;
+        }
+        return 0;
+      case 1:
+        if (!on) {
+          halt(i);
+          hT = nowMs + 20;
+          hPh = 2;
+        } else if (!a.moving) {
+          snprintf(hWhy, sizeof(hWhy), "%s SWITCH (5 mm 물러나도 눌린 채 — 선 빠짐?)", A.name);
+          return -1;
+        }
+        return 0;
+      case 2:
+        if (after(hT)) {
+          moveRel(i, d * searchDist(i), fast);
+          hPh = 3;
+        }
+        return 0;
+      case 3:
+        if (on) {
+          halt(i);
+          hT = nowMs + 20;
+          hPh = 4;
+        } else if (!a.moving) {
+          snprintf(hWhy, sizeof(hWhy), "%s NOSWITCH (%.0f mm 가도 안 눌림 — 방향 · 스위치)", A.name, searchDist(i));
+          return -1;
+        }
+        return 0;
+      case 4:
+        if (after(hT)) {
+          moveRel(i, -d * back, fast);
+          hPh = 5;
+        }
+        return 0;
+      case 5:
+        if (a.moving) return 0;
+        if (on) {
+          snprintf(hWhy, sizeof(hWhy), "%s SWITCH (%.1f mm 물러나도 눌린 채)", A.name, back);
+          return -1;
+        }
+        moveRel(i, d * (back + 1.0f), slow);
+        hPh = 6;
+        return 0;
+      case 6:
+        if (on) {
+          halt(i);
+          zero[i] = a.pos - lroundf(homePos(i) * A.spu);
+          homed[i] = true;
+          hT = nowMs + 20;
+          hPh = 7;
+        } else if (!a.moving) {
+          snprintf(hWhy, sizeof(hWhy), "%s NOSWITCH (두 번째에 안 눌림)", A.name);
+          return -1;
+        }
+        return 0;
+      case 7:
+        if (after(hT)) {
+          moveTo(i, parkPos(i), fast);
+          hPh = 8;
+        }
+        return 0;
+      default:
+        if (a.moving) return 0;
+        if (sw[A.sw].on) {
+          homed[i] = false;
+          snprintf(hWhy, sizeof(hWhy), "%s PARK (후퇴 자리에서도 스위치가 눌림 — 후퇴 자리를 더 멀리)", A.name);
+          return -1;
+        }
+        return 1;
+    }
+  }
+
+  // 자석 없는 구간에서 기준값 → 한 바퀴 안에서 자석 구간(들어감 · 나감)을 찾아 가운데 = 0 → 뒤에서 다가가 멈춤
+  int homeRail() {
+    Axis& a = ax[AX_RAIL];
+    int h = hallRaw;
+    switch (hPh) {
+      case 0:
+        homed[AX_RAIL] = false;
+        hallBaseOk = false;
+        hTries = 0;
+        hMin = hMax = h;
+        moveRel(AX_RAIL, 25.0f, cfg[K_rail_home_v]);
+        hPh = 1;
+        return 0;
+      case 1:
+        if (h < hMin) hMin = h;
+        if (h > hMax) hMax = h;
+        if (a.moving) return 0;
+        if (hMax - hMin < HALL_FLAT) {
+          hallBase = (hMin + hMax) / 2;
+          hallBaseOk = true;
+          hInWin = false;
+          moveRel(AX_RAIL, RAIL_LAP_MM + 60.0f, cfg[K_rail_home_v]);
+          hPh = 2;
+        } else if (++hTries >= 4) {
+          snprintf(hWhy, sizeof(hWhy), "rail HALL (값이 계속 흔들림 %d~%d)", hMin, hMax);
+          return -1;
+        } else {
+          hMin = hMax = h;  // 자석 근처였음 → 25 mm 더 가서 다시
+          moveRel(AX_RAIL, 25.0f, cfg[K_rail_home_v]);
+        }
+        return 0;
+      case 2: {
+        if (h < hMin) hMin = h;
+        if (h > hMax) hMax = h;
+        int dev = abs(h - hallBase);
+        // 들어감 · 나감을 같은 문턱(hall_on)에서 재야 가운데가 치우치지 않는다. hall_off는 '완전히 지나감' 확인용
+        if (!hInWin) {
+          if (dev > cfg[K_hall_on]) {
+            hInWin = true;
+            hOutSet = false;
+            hIn = lagPos(AX_RAIL);
+          }
+        } else if (dev >= cfg[K_hall_on]) {
+          hOutSet = false;
+        } else if (!hOutSet) {
+          hOutSet = true;
+          hOut = lagPos(AX_RAIL);
+        }
+        if (hInWin && dev < cfg[K_hall_off]) {
+          if (!hOutSet) hOut = lagPos(AX_RAIL);
+          halt(AX_RAIL);
+          float w = (hOut - hIn) / SPU_RAIL;
+          if (w < 1.0f || w > 40.0f) {
+            snprintf(hWhy, sizeof(hWhy), "rail HALL (자석 구간 %.1f mm가 이상함)", w);
+            return -1;
+          }
+          hCenter = (hIn + hOut) / 2;
+          hallHalfW = (hOut - hIn) / 2;
+          hT = nowMs + 30;
+          hPh = 3;
+          return 0;
+        }
+        if (!a.moving) {
+          snprintf(hWhy, sizeof(hWhy), "rail NOHALL (한 바퀴에 자석 못 봄, 값 %d~%d)", hMin, hMax);
+          return -1;
+        }
+        return 0;
+      }
+      case 3:
+        if (after(hT)) {
+          moveToPos(AX_RAIL, hCenter - lroundf(5.0f * SPU_RAIL), cfg[K_rail_home_v]);
+          hPh = 4;
+        }
+        return 0;
+      case 4:
+        if (!a.moving) {
+          moveToPos(AX_RAIL, hCenter, cfg[K_rail_home_slow]);
+          hPh = 5;
+        }
+        return 0;
+      default:
+        if (a.moving) return 0;
+        zero[AX_RAIL] = hCenter;
+        railCell = 0;
+        homed[AX_RAIL] = true;
+        hallIn = true;
+        hallExitPos = hCenter;
+        hallLastLap = 0;
+        hallLastErr = 0;
+        return 1;
+    }
+  }
+
+  void homeTick() {
+    if (!jHome.st) return;
+    int r = 0;
+    switch (hSeq[hIdx]) {
+      case HS_X: r = homeAxis(AX_X); break;
+      case HS_CL: r = homeAxis(AX_CL); break;
+      case HS_Z: r = homeAxis(AX_Z); break;
+      case HS_ZUP:  // 레일이 돌기 전에 가장 큰 앰플 높이로
+        if (hPh == 0) {
+          moveTo(AX_Z, cfg[K_z_10], cfg[K_z_v]);
+          hPh = 1;
+        } else if (!ax[AX_Z].moving) {
+          r = 1;
+        }
+        break;
+      case HS_SERVO:
+        if (hPh == 0) {
+          servoUs((int)cfg[K_sv_other_us]);
+          svState = 0;
+          hT = nowMs + (uint32_t)cfg[K_sv_ms];
+          hPh = 1;
+        } else if (after(hT)) {
+          svState = 2;
+          if (cfg[K_sv_hold] < 0.5f) svOffPend = true;
+          r = 1;
+        }
+        break;
+      case HS_RAIL: r = homeRail(); break;
+    }
+    if (r < 0) {
+      for (int i = 0; i < NAX; i++)
+        if (owner[i] == &jHome) halt(i);
+      done(jHome, "ERR HOME %s", hWhy);
+    } else if (r > 0) {
+      hIdx++;
+      hPh = 0;
+      if (hIdx >= hN) {
+        if (homed[AX_RAIL] && hSeq[hN - 1] == HS_RAIL)
+          done(jHome, "OK HOME HALLW=%.1f HALLBASE=%d", 2.0f * hallHalfW / SPU_RAIL, hallBase);
+        else
+          done(jHome, "OK HOME");
+      }
+    }
+  }
+
+  // ───────────── 작업 한 걸음씩 ─────────────
+  void jobsTick() {
+    homeTick();
+    if (jRail.st && !ax[AX_RAIL].moving) done(jRail, "OK RAIL CELL=%ld CRADLE=%d", (long)railCell, refCradle());
+    if (jZset.st && !ax[AX_Z].moving) done(jZset, "OK ZSET Z=%.2f", posU(AX_Z));
+    if (jAlign.st && !ax[AX_ROT].moving) done(jAlign, "OK ALIGN");
+    if (jServo.st && after(svT)) {
+      svState = svWant;
+      if (cfg[K_sv_hold] < 0.5f) svOffPend = true;
+      done(jServo, "OK SERVO");
+    }
+    for (int i = 0; i < NAX; i++)
+      if (jMove[i].st && !ax[i].moving) done(jMove[i], "OK %s %s=%.3f", mName[i], AXI[i].name, posU(i));
+    breakTick();
+  }
+
+  // ───────────── 파단 (③-B 10절) ─────────────
+  void startPush() {
+    float rate = lcRate > 1.0f ? lcRate : 10.0f;
+    float v = bProbe ? cfg[K_x_probe_v] : cfg[K_x_push_v];
+    float perSample = v / 80.0f;  // 80 Hz에서 샘플 사이에 가는 거리를 지킨다
+    if (v / rate > perSample) v = perSample * rate;
+    det = BreakDetector(cfg[K_f_max], cfg[K_f_min], cfg[K_f_drop], (int)cfg[K_f_confirm]);
+    bTouched = false;
+    bStartX = posU(AX_X);
+    bTouchX = bStartX;
+    bT0 = nowMs;
+    bPeak = bLastF = 0;
+    bLcTimeout = (uint32_t)fmaxf(100.0f, 4000.0f / rate);
+    lcLastMs = nowMs;
+    moveTo(AX_X, bProbe ? cfg[K_x_max] : fminf(cfg[KXT[bSize]] + cfg[K_d_max], cfg[K_x_max]), v);
+    jBreak.st = B_PUSH;
+  }
+  void startBack(uint8_t res) {
+    bRes = res;
+    bEndX = posU(AX_X);
+    if (res == R_OK) emit(P_BOTH, "EV BREAK F=%.1f X=%.2f", bPeak, bTouched ? bEndX - bTouchX : 0.0f);
+    else if (res == R_FMAX) emit(P_BOTH, "EV NOBREAK F=%.1f FMAX", bLastF);
+    else if (res == R_LIMIT) emit(P_BOTH, "EV NOBREAK F=%.1f LIMIT", bPeak);
+    else if (res == R_EARLY) emit(P_BOTH, "EV TOUCH EARLY F=%.1f X=%.2f", bLastF, bEndX);
+    else if (res == R_LOADCELL || res == R_SIGN) emit(P_BOTH, "EV LOADCELL");
+    bXLost = haltFast(AX_X);  // 파단 속도(2.5 mm/s)에서는 그대로, 빠른 접근 중이면 원점을 버림
+    if (ax[AX_CL].moving) halt(AX_CL);
+    moveTo(AX_X, cfg[K_x_park], cfg[K_x_v]);
+    moveTo(AX_CL, cfg[K_cl_open], cfg[K_cl_v]);
+    jBreak.st = B_BACK;
+  }
+  void breakSample(long raw) {
+    if (lcBad && (jBreak.st == B_CLOSE || jBreak.st == B_PUSH)) return startBack(R_LOADCELL);
+    if (jBreak.st == B_CLOSE) {
+      if (ax[AX_X].moving) {  // 빠르게 다가가는 중인데 벌써 힘이 걸림 = 닿는 위치가 틀림
+        bLastF = (float)((raw - bBase) / cfg[K_lc_cpn]);
+        if (fabsf(bLastF) > EARLY_TOUCH_N) return startBack(R_EARLY);
+      } else if (bTareOn) {
+        bTareSum += raw;
+        bTareN++;
+      }
+    } else if (jBreak.st == B_PUSH) {
+      float F = (float)((raw - bTare) / cfg[K_lc_cpn]);
+      float x = posU(AX_X);
+      if (cfg[K_fstream] > 0.5f)
+        emit(jBreak.port == P_UART ? P_BOTH : jBreak.port, "FORCE %lu,%.2f,%.3f", (unsigned long)(nowMs - bT0), F,
+             x - bStartX);
+      bLastF = F;
+      if (lcSat) return startBack(R_LOADCELL);
+      if (F < -3.0f) return startBack(R_SIGN);
+      if (!bTouched && F >= cfg[K_f_touch]) {
+        bTouched = true;
+        bTouchX = x;
+      }
+      if (bProbe) {  // 닿는 위치만 재고 물러남
+        if (bTouched) startBack(R_PROBE);
+        return;
+      }
+      BreakDetector::Result r = det.update(F);
+      bPeak = det.peak();
+      if (r == BreakDetector::BROKE) startBack(R_OK);
+      else if (r == BreakDetector::NOBREAK) startBack(R_FMAX);
+    }
+  }
+  void breakTick() {
+    Axis& x = ax[AX_X];
+    Axis& c = ax[AX_CL];
+    switch (jBreak.st) {
+      case B_CLOSE:
+        if (c.moving && fabsf((float)(c.tgt - c.pos)) <= cfg[K_cl_slow_mm] * SPU_CL)
+          c.cruiseHz = fminf(c.cruiseHz, cfg[K_cl_slow_v] * SPU_CL);  // 닫힘 끝은 느리게
+        if (!x.moving && !bTareOn) {  // X가 닿기 직전 자리에 멈춘 동안 영점을 잡는다
+          bTareOn = true;
+          bTareSum = 0;
+          bTareN = 0;
+        }
+        if (!x.moving && !c.moving) {
+          if (bTareN >= TARE_SAMPLES) {
+            bTare = bTareSum / bTareN;
+            startPush();
+          } else if (!bWaiting) {
+            bWaiting = true;
+            bWaitT = nowMs + 1000;
+          } else if (after(bWaitT)) {
+            startBack(R_LOADCELL);
+          }
+        }
+        break;
+      case B_PUSH:
+        if (!x.moving) startBack(bProbe ? R_NOTOUCH : R_LIMIT);
+        else if (nowMs - lcLastMs > bLcTimeout) startBack(R_LOADCELL);
+        break;
+      case B_BACK:
+        if (x.moving || c.moving) break;
+        if (bRes == R_OK) done(jBreak, "OK BREAK F=%.1f X=%.2f", bPeak, bTouched ? bEndX - bTouchX : 0.0f);
+        else if (bRes == R_FMAX) done(jBreak, "ERR NOBREAK FMAX F=%.1f", bLastF);
+        else if (bRes == R_LIMIT) done(jBreak, "ERR NOBREAK LIMIT F=%.1f", bPeak);
+        else if (bRes == R_SIGN) done(jBreak, "ERR LOADCELL SIGN (밀었는데 힘이 음수 — lc_cpn 부호를 반대로)");
+        else if (bRes == R_EARLY)
+          done(jBreak, "ERR TOUCH EARLY F=%.1f X=%.2f (x_touch보다 먼저 닿음 — PROBE로 다시 재기%s)", bLastF, bEndX,
+               bXLost ? ", 빠르게 끊어 X 원점을 버림 → HOME x" : "");
+        else if (bRes == R_PROBE) done(jBreak, "OK PROBE X=%.2f (넣으려면 SET x_touch_%d %.2f)", bTouchX, SIZES[bSize], bTouchX);
+        else if (bRes == R_NOTOUCH) done(jBreak, "ERR PROBE NOTOUCH (X %.1f까지 가도 안 닿음 — 앰플 · x_max)", bEndX);
+        else done(jBreak, "ERR LOADCELL");
+        break;
+    }
+  }
+
+  // ───────────── 로드셀 · 흘려 보기 ─────────────
+  void lcPoll() {
+    if (!hal_lc_ready()) return;
+    long raw = hal_lc_read();
+    // HX711은 10 또는 80 Hz다. 5 ms보다 빨리 오거나 같은 값이 이어지면 선이 빠졌거나 DT가 눌린 것
+    if (lcSeen && nowMs - lcLastMs < LC_MIN_PERIOD_MS) { if (lcFastN < 255) lcFastN++; } else lcFastN = 0;
+    if (lcSeen && raw == lcPrevRaw) { if (lcSameN < 255) lcSameN++; } else lcSameN = 0;
+    lcPrevRaw = raw;
+    lcBad = lcFastN >= LC_FAST_N || lcSameN >= LC_SAME_N;
+    lcRaw = raw;
+    lcLastMs = nowMs;
+    lcSeen = true;
+    lcCount++;
+    lcSat = labs(raw) >= LC_SATURATED;
+    if (lcStream) {
+      lcSum += raw;
+      lcN++;
+    }
+    if (manEnd) {
+      manSum += raw;
+      manN++;
+    }
+    breakSample(raw);
+    // 손으로 X를 앞으로 보내는 중: 힘 한계에서 멈춤
+    if (jMove[AX_X].st && mGuard && ax[AX_X].moving && ax[AX_X].sgn > 0) {
+      float F = (float)((raw - mBase) / cfg[K_lc_cpn]);
+      float lim = blank(K_f_max) ? 20.0f : cfg[K_f_max];
+      if (lcBad || lcSat) {
+        haltFast(AX_X);
+        done(jMove[AX_X], "ERR LOADCELL x=%.3f (미는 중 로드셀 값이 굳음 · 끝값)", posU(AX_X));
+      } else if (fabsf(F) >= lim) {
+        bool lost = haltFast(AX_X);
+        done(jMove[AX_X], "ERR FORCE F=%.1f x=%.3f (힘 한계에서 멈춤%s)", F, posU(AX_X), lost ? " — 빠르게 끊어 X 원점을 버림, HOME x" : "");
+      }
+    }
+  }
+  bool lcAlive() { return lcSeen && nowMs - lcLastMs < 500 && !lcSat && !lcBad && lcRate >= 5.0f && lcRate <= LC_MAX_RATE; }
+  float lcForce(double raw) { return blank(K_lc_cpn) ? NAN : (float)((raw - lcZero) / cfg[K_lc_cpn]); }
+
+  void streamsTick() {
+    if (nowMs - lcRateT0 >= 1000) {
+      lcRate = lcCount * 1000.0f / (nowMs - lcRateT0);
+      lcCount = 0;
+      lcRateT0 = nowMs;
+    }
+    if (manEnd && after(manEnd)) {
+      manEnd = 0;
+      if (manN < 3) reply(manPort, manId, "ERR LOADCELL (값이 안 옴 — DT GP15 · SCK GP16 · 3V3 · GND)");
+      else {
+        lcZero = manSum / manN;
+        reply(manPort, manId, "OK TARE %.0f (샘플 %d)", lcZero, manN);
+      }
+    }
+    if (nowMs - streamT < 200) return;
+    streamT = nowMs;
+    if (lcStream) {
+      if (!lcN) emit(P_USB, "LC 값이 안 옴");
+      else {
+        double r = lcSum / lcN;
+        if (blank(K_lc_cpn)) emit(P_USB, "LC raw=%.0f d=%+.0f rate=%.0f%s", r, r - lcZero, lcRate, lcSat ? " SATURATED" : "");
+        else emit(P_USB, "LC raw=%.0f F=%.2f rate=%.0f%s", r, lcForce(r), lcRate, lcSat ? " SATURATED" : "");
+      }
+      lcSum = 0;
+      lcN = 0;
+    }
+    if (hallStream) {
+      int base = hallBaseOk ? hallBase : hallStreamBase;
+      emit(P_USB, "HALL raw=%d dev=%+d base=%d%s", hallRaw, hallRaw - base, base, hallIn ? " IN" : "");
+    }
+  }
+
+  // ───────────── 매번 부르는 것 ─────────────
+  void poll(uint32_t nowUs, uint32_t ms) {
+    nowMs = ms;
+    if (!started) {
+      started = true;
+      lastUs = nowUs;
+      lcRateT0 = ms;
+    }
+    lcPoll();
+    uint32_t el = nowUs - lastUs;
+    if (el < 1000) return;
+    lastUs = nowUs;
+    if (el > loopMaxUs) loopMaxUs = el;
+    float dt = fminf(el * 1e-6f, 0.01f);
+    inputsTick();
+    hallRaw = hal_hall();
+    jobsTick();
+    hallTrack();
+    planMotion(dt);
+    streamsTick();
+    if (svOffPend && !anyMoving()) {  // 축이 다 멈춘 뒤에만 (hal_servo_off는 최대 20 ms 걸린다)
+      svOffPend = false;
+      hal_servo_off();
+    }
+  }
+
+  // ───────────── 명령 ─────────────
+  static bool num(const char* s, float& v) {
+    if (!s || !*s) return false;
+    char* e;
+    v = strtof(s, &e);
+    return *e == 0 && !isnan(v) && !isinf(v);
+  }
+  static int sizeIdx(const char* s) {
+    float v;
+    if (!num(s, v)) return -1;
+    for (int i = 0; i < 4; i++)
+      if (v == SIZES[i]) return i;
+    return -1;
+  }
+  int findAxis(const char* s) {
+    for (int i = 0; i < NAX; i++)
+      if (!strcmp(s, AXI[i].name)) return i;
+    return -1;
+  }
+  // 움직이는 명령의 공통 조건. false면 이미 답했다.
+  bool canMove(int port, int32_t id) {
+    if (stopped) {
+      reply(port, id, "ERR STOPPED %s (RESUME 먼저)", stopWhy);
+      return false;
+    }
+    if (doorOpen()) {
+      reply(port, id, "ERR LOCK DOOR");
+      return false;
+    }
+    return true;
+  }
+  bool needCal(int port, int32_t id, int k) {
+    if (!blank(k)) return true;
+    reply(port, id, "ERR NOCAL %s (SET %s <값>)", CFG[k].name, CFG[k].name);
+    return false;
+  }
+  bool needHomed(int port, int32_t id, int i) {
+    if (homed[i]) return true;
+    reply(port, id, "ERR NOTHOMED %s", AXI[i].name);
+    return false;
+  }
+  bool needIdle(int port, int32_t id, int i) {
+    if (axIdle(i)) return true;
+    reply(port, id, "ERR BUSY %s", AXI[i].name);
+    return false;
+  }
+  // 원점을 잡은 축인데 스위치가 눌려 있음 = 선이 빠졌거나 위치가 어긋남
+  bool switchClear(int port, int32_t id, int i) {
+    if (AXI[i].sw < 0 || !homed[i] || !sw[AXI[i].sw].on) return true;
+    homed[i] = false;
+    reply(port, id, "ERR LIMIT %s (원점 스위치가 눌려 있음 — 선 · HOME)", AXI[i].name);
+    return false;
+  }
+  bool xBack() { return homed[AX_X] && axIdle(AX_X) && posU(AX_X) <= cfg[K_x_park] + POS_TOL; }
+  bool clOpen() { return homed[AX_CL] && axIdle(AX_CL) && posU(AX_CL) >= cfg[K_cl_open] - POS_TOL; }
+  bool zAtLeast(float h) { return homed[AX_Z] && axIdle(AX_Z) && posU(AX_Z) >= h - POS_TOL; }
+  bool lock(int port, int32_t id, bool ok, const char* what) {
+    if (ok || lockOff()) return true;
+    reply(port, id, "ERR LOCK %s", what);
+    return false;
+  }
+  // 축 하나를 움직일 때 다른 축과의 조건 (③-B 8절)
+  bool axisLocks(int port, int32_t id, int i) {
+    switch (i) {
+      case AX_X:
+      case AX_CL: return lock(port, id, axIdle(AX_RAIL), "RAIL") && lock(port, id, axIdle(AX_Z), "Z");  // Z가 움직이는 동안은 안 됨
+      case AX_ROT: return lock(port, id, axIdle(AX_RAIL), "RAIL");
+      case AX_Z:
+        return lock(port, id, xBack(), "X") && lock(port, id, clOpen(), "CLAMP") && lock(port, id, axIdle(AX_RAIL), "RAIL");
+      default:
+        return lock(port, id, xBack(), "X") && lock(port, id, clOpen(), "CLAMP") && lock(port, id, axIdle(AX_ROT), "ROT") &&
+               lock(port, id, zAtLeast(cfg[K_z_10]), "Z");
+    }
+  }
+  float axMin(int i) { return i == AX_X ? 0.2f : i == AX_Z ? 0.3f : cfg[K_cl_min]; }
+  float axMax(int i) { return i == AX_X ? cfg[K_x_max] : i == AX_Z ? cfg[K_z_max] : cfg[K_cl_open]; }
+
+  void cmdHome(int port, int32_t id, const char* which) {
+    if (!canMove(port, id)) return;
+    if (jHome.st) return reply(port, id, "ERR BUSY HOME");
+    int n = 0;
+    uint8_t seq[6];
+    if (!*which) {
+      static const uint8_t all[6] = {HS_X, HS_CL, HS_Z, HS_ZUP, HS_SERVO, HS_RAIL};
+      memcpy(seq, all, 6);
+      n = 6;
+      for (int i = 0; i < NAX; i++)
+        if (!needCal(port, id, AXI[i].kDir)) return;
+      if (anyJob() || anyMoving()) return reply(port, id, "ERR BUSY");
+      for (int i = 0; i < NAX; i++) owner[i] = &jHome;
+    } else {
+      int i = findAxis(which);
+      if (i != AX_X && i != AX_Z && i != AX_CL && i != AX_RAIL) return reply(port, id, "ERR ARG HOME [x|z|cl|rail]");
+      if (!needCal(port, id, AXI[i].kDir) || !needIdle(port, id, i) || !axisLocks(port, id, i)) return;
+      seq[n++] = i == AX_X ? HS_X : i == AX_Z ? HS_Z : i == AX_CL ? HS_CL : HS_RAIL;
+      owner[i] = &jHome;
+    }
+    memcpy(hSeq, seq, 6);
+    hN = n;
+    hIdx = 0;
+    hPh = 0;
+    hWhy[0] = 0;
+    start(jHome, port, id);
+  }
+
+  // 레일이 railCell 칸일 때 k<station> 자리에 있는 요람 번호. HOME 직후(0칸) 요람 0은 k3, 한 칸 갈 때마다 k4 → k5 …
+  int cradleAt(int station) const { return (int)((((3 + railCell - station) % 8) + 8) % 8); }
+  int refCradle() const { return cradleAt((int)cfg[K_cr_k]); }
+  // railCell 칸의 목표 스텝 — 맞출 자리(cr_k)에 오는 요람의 보정을 뺀다
+  int32_t railTarget() const {
+    int n = refCradle();
+    double off = n ? (double)cfg[KCR[n]] * SPU_RAIL : 0.0;
+    return (int32_t)llround((double)railCell * RAIL_STEPS_PER_CELL - off) + zero[AX_RAIL];
+  }
+  void cmdRail(int port, int32_t id, int argc, char** v) {
+    float k;
+    // RAIL 0 = 지금 칸 번호의 자리로 (STOP · 문 열림으로 끊긴 이동을 마저 감)
+    if (argc < 2 || !num(v[1], k) || k != floorf(k) || k < 0 || k > 8) return reply(port, id, "ERR ARG RAIL <0~8칸> [k0을 지나는 가장 큰 크기 0|1|2|5|10]");
+    int si = 3;
+    if (argc > 2) {
+      if (!strcmp(v[2], "0")) si = -1;
+      else if ((si = sizeIdx(v[2])) < 0) return reply(port, id, "ERR ARG RAIL <칸> [0|1|2|5|10]");
+    }
+    if (!canMove(port, id) || !needCal(port, id, K_dir_rail) || !needHomed(port, id, AX_RAIL) || !needIdle(port, id, AX_RAIL)) return;
+    if (!lock(port, id, xBack(), "X") || !lock(port, id, clOpen(), "CLAMP") || !lock(port, id, axIdle(AX_ROT), "ROT")) return;
+    if (!lock(port, id, si < 0 ? axIdle(AX_Z) : zAtLeast(cfg[KZ[si]]), "Z")) return;
+    railCell += (int32_t)k;
+    int32_t target = railTarget();
+    owner[AX_RAIL] = &jRail;
+    start(jRail, port, id);
+    moveToPos(AX_RAIL, target, cfg[K_rail_v]);
+  }
+
+  void cmdZset(int port, int32_t id, int argc, char** v) {
+    int si = argc > 1 ? sizeIdx(v[1]) : -1;
+    if (si < 0) return reply(port, id, "ERR ARG ZSET <1|2|5|10>");
+    if (!canMove(port, id) || !needCal(port, id, K_dir_z) || !needHomed(port, id, AX_Z) || !needIdle(port, id, AX_Z)) return;
+    if (!switchClear(port, id, AX_Z) || !axisLocks(port, id, AX_Z)) return;
+    if (cfg[KZ[si]] > cfg[K_z_max]) return reply(port, id, "ERR RANGE z %.2f (~%.2f)", cfg[KZ[si]], cfg[K_z_max]);
+    owner[AX_Z] = &jZset;
+    start(jZset, port, id);
+    moveTo(AX_Z, cfg[KZ[si]], cfg[K_z_v]);
+  }
+
+  void cmdServo(int port, int32_t id, int argc, char** v) {
+    const char* a1 = argc > 1 ? v[1] : "";
+    float us;
+    if (!strcmp(a1, "off")) {
+      if (jServo.st) return reply(port, id, "ERR BUSY SERVO");
+      svOffPend = true;
+      return reply(port, id, "OK SERVO OFF");
+    }
+    if (!strcmp(a1, "us")) {  // 시험용: 펄스 폭을 직접
+      if (argc < 3 || !num(v[2], us) || us < 400 || us > 2600) return reply(port, id, "ERR ARG SERVO US <400~2600>");
+      if (!canMove(port, id)) return;
+      if (jServo.st) return reply(port, id, "ERR BUSY SERVO");
+      if (!lock(port, id, clOpen(), "CLAMP")) return;
+      servoUs((int)us);
+      svState = 0;
+      return reply(port, id, "OK SERVO US %d", (int)us);
+    }
+    int si = sizeIdx(a1);
+    if (si < 0) return reply(port, id, "ERR ARG SERVO <1|2|5|10> · SERVO US <us> · SERVO OFF");
+    if (!canMove(port, id)) return;
+    if (jServo.st) return reply(port, id, "ERR BUSY SERVO");
+    uint8_t want = si == 0 ? 1 : 2;
+    if (svState == want) return reply(port, id, "OK SERVO");
+    if (!lock(port, id, clOpen(), "CLAMP")) return;  // 닫힌 채 바꾸면 슬라이더가 앰플을 밀어냄
+    svWant = want;
+    svState = 0;
+    servoUs((int)cfg[want == 1 ? K_sv_1ml_us : K_sv_other_us]);
+    svT = nowMs + (uint32_t)cfg[K_sv_ms];
+    start(jServo, port, id);
+  }
+
+  void cmdAlign(int port, int32_t id, int argc, char** v) {
+    float deg;
+    if (argc < 2 || !num(v[1], deg) || fabsf(deg) > 720) return reply(port, id, "ERR ARG ALIGN <deg -720~720>");
+    if (!canMove(port, id) || !needCal(port, id, K_dir_rot) || !needIdle(port, id, AX_ROT)) return;
+    if (!lock(port, id, axIdle(AX_RAIL), "RAIL")) return;
+    owner[AX_ROT] = &jAlign;
+    start(jAlign, port, id);
+    moveRel(AX_ROT, deg, cfg[K_rot_v]);
+  }
+
+  // BREAK <크기> = 파단. PROBE <크기> = 같은 준비 뒤 천천히 다가가 닿는 위치만 재고 물러남 (x_touch를 채우는 용도)
+  void cmdBreak(int port, int32_t id, int argc, char** v, bool probe) {
+    int si = argc > 1 ? sizeIdx(v[1]) : -1;
+    if (si < 0) return reply(port, id, "ERR ARG %s <1|2|5|10>", probe ? "PROBE" : "BREAK");
+    if (!canMove(port, id)) return;
+    if (!needCal(port, id, K_dir_x) || !needCal(port, id, K_dir_cl) || (!probe && !needCal(port, id, KXT[si])) ||
+        !needCal(port, id, K_f_max) || !needCal(port, id, K_lc_cpn))
+      return;
+    if (fabsf(cfg[K_lc_cpn]) < 1.0f) return reply(port, id, "ERR NOCAL lc_cpn (0에 가까움)");
+    if (!needHomed(port, id, AX_X) || !needHomed(port, id, AX_CL)) return;
+    if (jBreak.st) return reply(port, id, "ERR BUSY BREAK");
+    if (!needIdle(port, id, AX_X) || !needIdle(port, id, AX_CL)) return;
+    if (!switchClear(port, id, AX_X) || !switchClear(port, id, AX_CL)) return;
+    float pre = probe ? cfg[K_x_park] : cfg[KXT[si]] - cfg[K_x_pre];
+    if (!probe && (pre < cfg[K_x_park] || cfg[KXT[si]] > cfg[K_x_max]))
+      return reply(port, id, "ERR RANGE x_touch %.2f (후퇴 %.2f + %.2f ~ 한계 %.2f)", cfg[KXT[si]], cfg[K_x_park], cfg[K_x_pre], cfg[K_x_max]);
+    if (!lock(port, id, axIdle(AX_RAIL), "RAIL")) return;
+    if (!lock(port, id, homed[AX_Z] && axIdle(AX_Z) && fabsf(posU(AX_Z) - cfg[KZ[si]]) <= POS_TOL, "Z")) return;
+    if (!lock(port, id, svState == (si == 0 ? 1 : 2), "SERVO")) return;
+    if (!lock(port, id, xBack(), "X") || !lock(port, id, clOpen(), "CLAMP")) return;
+    if (!lcAlive()) return reply(port, id, "ERR LOADCELL (값이 안 오거나 끝값 · 굳은 값 — LC로 확인)");
+    bSize = si;
+    bProbe = probe;
+    bBase = lcRaw;
+    bTareOn = bWaiting = bXLost = false;
+    bRes = R_NONE;
+    owner[AX_X] = owner[AX_CL] = &jBreak;
+    start(jBreak, port, id, B_CLOSE);
+    moveTo(AX_CL, cfg[KCL[si]], cfg[K_cl_v]);
+    moveTo(AX_X, pre, cfg[K_x_v]);
+  }
+
+  void armGuard() {  // 로드셀이 살아 있고 보정돼 있으면 손 이동에도 힘 한계를 건다
+    mGuard = !blank(K_lc_cpn) && fabsf(cfg[K_lc_cpn]) >= 1.0f && lcAlive();
+    mBase = lcRaw;
+  }
+  // JOG <축> <거리> [속도] (지금 자리에서) · GO <축> <위치> [속도] (원점 기준)
+  void cmdMove(int port, int32_t id, int argc, char** v, bool absolute) {
+    int i = argc > 1 ? findAxis(v[1]) : -1;
+    float val, spd = 0;
+    if (i < 0 || argc < 3 || !num(v[2], val) || (argc > 3 && (!num(v[3], spd) || spd <= 0)))
+      return reply(port, id, "%s", absolute ? "ERR ARG GO <x|z|cl> <mm> [mm/s]" : "ERR ARG JOG <x|z|cl|rail|rot> <mm|deg> [속도]");
+    bool lin = AXI[i].sw >= 0;
+    if (absolute && !lin) return reply(port, id, "ERR ARG GO는 x · z · cl만 (레일은 RAIL, 회전은 ALIGN · JOG)");
+    if (!canMove(port, id) || !needCal(port, id, AXI[i].kDir) || !needIdle(port, id, i)) return;
+    if (absolute && !needHomed(port, id, i)) return;
+    if (!switchClear(port, id, i) || !axisLocks(port, id, i)) return;
+    float vmax = cfg[AXI[i].kV];
+    float dflt = lin ? cfg[K_jog_v] : i == AX_RAIL ? cfg[K_rail_home_v] : 180.0f;
+    float sp = fminf(spd > 0 ? spd : dflt, vmax);
+    if (lin && homed[i]) {
+      float t = absolute ? val : posU(i) + val;
+      if (t < axMin(i) - 1e-3f || t > axMax(i) + 1e-3f)
+        return reply(port, id, "ERR RANGE %s %.3f (%.2f~%.2f)", AXI[i].name, t, axMin(i), axMax(i));
+      owner[i] = &jMove[i];
+      start(jMove[i], port, id);
+      strcpy(mName[i], absolute ? "GO" : "JOG");
+      if (i == AX_X) armGuard();
+      return moveTo(i, t, sp);
+    }
+    // 원점 전: 조금씩만, 천천히 (스위치에 닿으면 멈춤)
+    float cap = lin ? 5.0f : i == AX_RAIL ? 60.0f : 720.0f;
+    if (lin || (i == AX_RAIL && !homed[i])) sp = fminf(sp, lin ? cfg[K_home_v] : cfg[K_rail_home_v]);
+    if (i == AX_RAIL && homed[i]) cap = RAIL_LAP_MM;
+    if (fabsf(val) > cap) return reply(port, id, "ERR RANGE %s 한 번에 %.0f까지%s", AXI[i].name, cap, lin ? " (원점 전)" : "");
+    owner[i] = &jMove[i];
+    start(jMove[i], port, id);
+    strcpy(mName[i], "JOG");
+    if (i == AX_X) armGuard();
+    moveRel(i, val, sp);
+  }
+
+  void cmdStop(int port, int32_t id) {
+    for (int i = 0; i < NAX; i++) softStop(i);  // 빠르게 줄여 멈춤 — 위치는 그대로 믿는다
+    servoOff();
+    abortJobs("STOP");
+    stopped = true;
+    strcpy(stopWhy, "STOP");
+    reply(port, id, "OK STOP");
+  }
+  void cmdResume(int port, int32_t id) {
+    if (doorOpen()) return reply(port, id, "ERR LOCK DOOR");
+    stopped = false;
+    stopWhy[0] = 0;
+    if (homed[AX_RAIL]) setEn(1, true);
+    char nh[24] = "";
+    for (int i = 0; i < NAX - 1; i++)
+      if (!homed[i]) {
+        if (nh[0]) strcat(nh, ",");
+        strcat(nh, AXI[i].name);
+      }
+    reply(port, id, "OK RESUME NOTHOMED=%s", nh[0] ? nh : "-");
+  }
+  void cmdFree(int port, int32_t id) {  // 모터를 풀어 손으로 움직일 수 있게
+    for (int i = 0; i < NAX; i++) {
+      halt(i);
+      homed[i] = false;
+    }
+    servoOff();
+    abortJobs("STOP");
+    setEn(0, false);
+    setEn(1, false);
+    reply(port, id, "OK FREE (모든 모터 풀림 · 원점 지워짐)");
+  }
+
+  void cmdStatus(int port, int32_t id) {
+    char st[80], hm[8] = "", nb[200], warn[40] = "";
+    if (stopped) snprintf(st, sizeof(st), "STOPPED:%s", stopWhy);
+    else if (anyJob()) {
+      strcpy(st, "BUSY:");
+      bool first = true;
+      for (int i = 0; i < NJOBS; i++)
+        if (jobs[i]->st && strlen(st) < 60) {
+          if (!first) strcat(st, "+");
+          strcat(st, jobs[i]->name);
+          first = false;
+        }
+    } else strcpy(st, anyMoving() ? "BUSY:STOPPING" : "IDLE");
+    static const char L[] = "XZCR";
+    for (int i = 0; i < 4; i++)
+      if (homed[i]) strncat(hm, &L[i], 1);
+    if (!hm[0]) strcpy(hm, "-");
+    listBlank(nb, sizeof(nb));
+    if (cfg[K_door_ignore] > 0.5f) strcat(warn, "DOOR_IGNORE");
+    if (cfg[K_lock_ignore] > 0.5f) strcat(warn, warn[0] ? "+LOCK_IGNORE" : "LOCK_IGNORE");
+    if (lcBad) strcat(warn, warn[0] ? "+LC_STUCK" : "LC_STUCK");  // 로드셀 값이 굳음 (선 · HX711)
+    char b[600];
+    snprintf(b, sizeof(b),
+             "OK STATUS ST=%s DOOR=%d HOMED=%s X=%.2f Z=%.2f CL=%.2f CELL=%ld RAIL=%.1f ROT=%.1f SV=%d SW=%d%d%d "
+             "EN=%s%s LC=%.0f F=%.2f HALL=%d HALLERR=%.2f TICK=%lu LOOP=%lu WARN=%s NOCAL=%s",
+             st, sw[SW_DOOR].on ? 1 : 0, hm, posU(AX_X), posU(AX_Z), posU(AX_CL), (long)railCell, posU(AX_RAIL),
+             posU(AX_ROT), svState, sw[SW_X].on, sw[SW_Z].on, sw[SW_CL].on, enOn[0] ? "A" : "", enOn[1] ? "B" : "",
+             lcRate, blank(K_lc_cpn) ? 0.0f : lcForce(lcRaw), hallRaw, hallLastErr, (unsigned long)tickMaxUs,
+             (unsigned long)loopMaxUs, warn[0] ? warn : "-", nb);
+    tickMaxUs = 0;
+    loopMaxUs = 0;
+    char line[640];
+    int n = id >= 0 ? snprintf(line, sizeof(line), "#%ld ", (long)id) : 0;
+    snprintf(line + n, sizeof(line) - n - 1, "%s", b);
+    strcat(line, "\n");
+    hal_write(port == P_UART ? P_BOTH : port, line);
+  }
+
+  void cmdSet(int port, int32_t id, int argc, char** v) {
+    int k = argc > 1 ? findKey(v[1]) : -1;
+    if (k < 0) return reply(port, id, "ERR ARG SET <이름> <값|?> — 이름은 CONFIG");
+    if (argc < 3) return reply(port, id, "ERR ARG SET %s <값|?>", CFG[k].name);
+    if (anyJob() || anyMoving()) return reply(port, id, "ERR BUSY (멈춘 뒤에)");
+    float val;
+    if (!strcmp(v[2], "?")) val = NAN;
+    else if (!num(v[2], val) || val < CFG[k].lo || val > CFG[k].hi)
+      return reply(port, id, "ERR RANGE %s (%g~%g)", CFG[k].name, CFG[k].lo, CFG[k].hi);
+    if (isnan(val) && !isnan(CFG[k].def)) return reply(port, id, "ERR ARG %s는 비울 수 없음", CFG[k].name);
+    cfg[k] = val;
+    applyFlags();
+    if (k >= K_dir_x && k <= K_dir_rot) homed[k - K_dir_x] = false;  // 방향이 바뀌면 원점을 다시
+    if (k == K_door_ignore && val > 0.5f && stopped && !strcmp(stopWhy, "DOOR")) {
+      stopped = false;
+      stopWhy[0] = 0;
+    }
+    if (isnan(val)) reply(port, id, "OK SET %s = 빈칸", CFG[k].name);
+    else reply(port, id, "OK SET %s = %g%s", CFG[k].name, val, CFG[k].keep ? " (SAVE 해야 남음)" : " (저장 안 됨)");
+  }
+  void cmdConfig(int port) {
+    for (int k = 0; k < NKEY; k++) {
+      char val[24], def[24];
+      if (blank(k)) strcpy(val, "빈칸");
+      else snprintf(val, sizeof(val), "%g", cfg[k]);
+      if (isnan(CFG[k].def)) strcpy(def, "빈칸");
+      else snprintf(def, sizeof(def), "%g", CFG[k].def);
+      emit(port, "%c %-14s %-8s (기본 %s)  %s", same(cfg[k], CFG[k].def) ? ' ' : '*', CFG[k].name, val, def, CFG[k].desc);
+    }
+    emit(port, "OK CONFIG (* = 기본값과 다름)");
+  }
+
+  void cmdHelp(int port) {
+    static const char* H[] = {
+        "── ampt3 명령 (#n을 앞에 붙이면 답에도 붙음) ──",
+        "HOME [x|z|cl|rail]   원점: X → 클램프 → Z → Z 10 mL 높이 → 서보 → 레일 홀. k0을 비우고!",
+        "RAIL <칸> [크기]     칸만큼 앞으로 (0 = 끊긴 이동을 마저). 크기 = k0을 지나는 가장 큰 앰플 (0 = 없음, 빼면 10)",
+        "ZSET <크기> · SERVO <크기> · ALIGN <deg> · BREAK <크기>     크기 = 1 · 2 · 5 · 10",
+        "PROBE <크기>         X가 닿는 위치 재기: 잡고 → 천천히 다가가 2 N에서 멈춤 → 위치를 알려 주고 물러남",
+        "STOP · RESUME · STATUS · POS · FREE (모터 풀기)",
+        "JOG <x|z|cl|rail|rot> <거리> [속도] · GO <x|z|cl> <위치> [속도]",
+        "LC (힘 흘리기) · TARE · HALL (홀 흘리기) · SERVO US <us> · SERVO OFF",
+        "SET <이름> <값|?> · GET <이름> · CONFIG · SAVE · DEFAULTS",
+        "답: OK … / ERR BUSY · LOCK <무엇> · NOCAL <이름> · NOTHOMED <축> · STOPPED · RANGE · ARG",
+    };
+    for (const char* s : H) emit(port, "%s", s);
+  }
+
+  void command(int port, char* line) {
+    if (port == P_UART) emit(P_USB, "> %s", line);
+    char* v[8];
+    int argc = 0;
+    for (char* p = line; *p; p++) *p = (char)tolower((unsigned char)*p);
+    for (char* t = strtok(line, " \t"); t && argc < 8; t = strtok(nullptr, " \t")) v[argc++] = t;
+    if (!argc) return;
+    int32_t id = -1;
+    if (v[0][0] == '#') {
+      char* e;
+      long n = strtol(v[0] + 1, &e, 10);
+      if (*e || n < 0 || !v[0][1]) return reply(port, -1, "ERR ARG #번호");
+      id = (int32_t)n;
+      for (int i = 1; i < argc; i++) v[i - 1] = v[i];
+      if (!--argc) return reply(port, id, "ERR ARG");
+    }
+    const char* c = v[0];
+    const char* a1 = argc > 1 ? v[1] : "";
+    if (!strcmp(c, "ping")) return reply(port, id, "PONG");
+    if (!strcmp(c, "help") || !strcmp(c, "?")) return cmdHelp(port);
+    if (!strcmp(c, "status")) return cmdStatus(port, id);
+    if (!strcmp(c, "stop")) return cmdStop(port, id);
+    if (!strcmp(c, "resume")) return cmdResume(port, id);
+    if (!strcmp(c, "free")) return cmdFree(port, id);
+    if (!strcmp(c, "home")) return cmdHome(port, id, a1);
+    if (!strcmp(c, "rail")) return cmdRail(port, id, argc, v);
+    if (!strcmp(c, "zset")) return cmdZset(port, id, argc, v);
+    if (!strcmp(c, "servo")) return cmdServo(port, id, argc, v);
+    if (!strcmp(c, "align")) return cmdAlign(port, id, argc, v);
+    if (!strcmp(c, "break")) return cmdBreak(port, id, argc, v, false);
+    if (!strcmp(c, "probe")) return cmdBreak(port, id, argc, v, true);
+    if (!strcmp(c, "jog")) return cmdMove(port, id, argc, v, false);
+    if (!strcmp(c, "go")) return cmdMove(port, id, argc, v, true);
+    if (!strcmp(c, "pos")) {
+      char b[160];
+      int n = snprintf(b, sizeof(b), "OK POS");
+      for (int i = 0; i < NAX; i++) {
+        if (AXI[i].sw >= 0 && !homed[i]) n += snprintf(b + n, sizeof(b) - n, " %s=?", AXI[i].name);
+        else n += snprintf(b + n, sizeof(b) - n, " %s=%.3f", AXI[i].name, posU(i));
+      }
+      snprintf(b + n, sizeof(b) - n, " cell=%ld%s", (long)railCell, homed[AX_RAIL] ? "" : "?");
+      return reply(port, id, "%s", b);
+    }
+    if (!strcmp(c, "lc")) {
+      lcStream = strcmp(a1, "off") && (!strcmp(a1, "on") || !lcStream);
+      lcSum = 0;
+      lcN = 0;
+      return reply(port, id, "%s", lcStream ? "OK LC ON" : "OK LC OFF");
+    }
+    if (!strcmp(c, "tare")) {
+      if (manEnd) return reply(port, id, "ERR BUSY TARE");
+      manEnd = nowMs + 1000;
+      manSum = 0;
+      manN = 0;
+      manPort = (uint8_t)port;
+      manId = id;
+      return;
+    }
+    if (!strcmp(c, "hall")) {
+      hallStream = strcmp(a1, "off") && (!strcmp(a1, "on") || !hallStream);
+      hallStreamBase = hallRaw;
+      return reply(port, id, "%s", hallStream ? "OK HALL ON" : "OK HALL OFF");
+    }
+    if (!strcmp(c, "set")) return cmdSet(port, id, argc, v);
+    if (!strcmp(c, "get")) {
+      int k = findKey(a1);
+      if (k < 0) return reply(port, id, "ERR ARG GET <이름>");
+      if (blank(k)) return reply(port, id, "OK GET %s = 빈칸", CFG[k].name);
+      return reply(port, id, "OK GET %s = %g", CFG[k].name, cfg[k]);
+    }
+    if (!strcmp(c, "config")) return cmdConfig(port);
+    if (!strcmp(c, "save")) {
+      if (anyJob() || anyMoving()) return reply(port, id, "ERR BUSY (멈춘 뒤에)");
+      int n = saveStore();
+      if (n < 0) return reply(port, id, "ERR SAVE");
+      return reply(port, id, "OK SAVE %d (기본값과 다른 값 수)", n);
+    }
+    if (!strcmp(c, "defaults")) {
+      if (anyJob() || anyMoving()) return reply(port, id, "ERR BUSY (멈춘 뒤에)");
+      for (int k = 0; k < NKEY; k++) cfg[k] = CFG[k].def;
+      applyFlags();
+      for (int i = 0; i < NAX; i++) homed[i] = false;
+      return reply(port, id, "OK DEFAULTS (코드 기본값으로 — 플래시까지 지우려면 SAVE)");
+    }
+    reply(port, id, "ERR UNKNOWN %s (HELP)", c);
+  }
+};
