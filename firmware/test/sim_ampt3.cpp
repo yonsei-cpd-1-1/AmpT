@@ -3,6 +3,7 @@
 //   (-v를 붙이면 Pico가 보낸 줄을 모두 보여 준다)
 // 가짜 기계: 축마다 "펌웨어가 센 위치"와 따로 "실제 위치"를 두고, 스위치 · 홀 자석 · 로드셀(앰플 힘 곡선)을
 // 실제 위치로 계산한다. 부딪히는 조합(레일이 도는데 X가 나와 있음 등)이 생기면 오류로 적는다.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +47,7 @@ struct World {
   bool amp = false, broken = false;
   double touch = 8.0, stiff = 80, breakN = 35;
   double maxF = 0, maxX = 0;
+  double vPush = 0, winX = 0, winF = 0;  // 앰플을 누르는 동안 X 속도 최대 (100 ms 창, mm/s)
   double dieAtX = 1e9;  // X가 여기를 넘으면 로드셀이 끊김
   // 충돌 검사
   bool checkLocks = true;
@@ -177,6 +179,11 @@ static void physics() {
   }
   if (f > W.maxF) W.maxF = f;
   if (W.mm(AX_X) > W.maxX) W.maxX = W.mm(AX_X);
+  if (W.ms % 100 == 0) {
+    if (f > 0 && W.winF > 0) W.vPush = std::max(W.vPush, (W.mm(AX_X) - W.winX) / 0.1);
+    W.winX = W.mm(AX_X);
+    W.winF = f;
+  }
   if (W.ms >= W.lcNext) {
     W.lcNext += W.lcPeriod;
     if (!W.lcDead && W.mm(AX_X) < W.dieAtX) {
@@ -313,6 +320,8 @@ static void ampoule(double stiff, double breakN) {
   W.breakN = breakN;
   W.maxF = 0;
   W.maxX = 0;
+  W.vPush = 0;
+  W.winF = 0;
 }
 
 // ───────────── 시험 ─────────────
@@ -786,15 +795,25 @@ static void t_break() {
   check(starts(r, "ERR FORCE") && W.maxF < 78 + 2 * 150 * 5 / 80.0 + 1, "GO x로 밀어도 힘 한계에서 멈춤", r + " 실제 " + num(W.maxF));
   send("GO x 1", 5000);
 
-  // 10 Hz 보드 (개조 안 됨) → 느리게
-  W.lcPeriod = 100;
-  run(2500);
-  ampoule(300, 35);
-  t0 = W.ms;
-  r = send("BREAK 2", 30000);
-  check(starts(r, "OK BREAK"), "10 Hz 로드셀에서도 파단 판정", r);
-  check(W.ms - t0 > 3000, "미는 속도를 자동으로 줄임 (오래 걸림)", num((W.ms - t0) / 1000.0));
-  W.lcPeriod = 12.5;
+  // 로드셀 샘플률별 파단 속도: 80 Hz = x_push_v 2.5, 개조 안 한 10 Hz 보드 = x_push_v10 2.0 (D-95), 더 느리면 비례
+  {
+    struct { double period; double v; const char* name; } C[] = {
+        {12.5, 2.5, "80 Hz → 2.5 mm/s 그대로"},
+        {83.3, 2.0, "12 Hz (새 보드 실측) → 2.0 mm/s"},
+        {100, 2.0, "10 Hz → 2.0 mm/s"},
+        {180, 2.0 * (1000 / 180.0) / 10, "5.6 Hz → 샘플 사이 0.2 mm로 비례 (1.1 mm/s)"},
+    };
+    for (auto& c : C) {
+      W.lcPeriod = c.period;
+      run(2500);
+      ampoule(20, 35);  // 무른 앰플: 닿고 1.75 mm 더 밀어야 깨짐
+      t0 = W.ms;
+      r = send("BREAK 2", 30000);
+      check(starts(r, "OK BREAK") && near(W.vPush, c.v, 0.12), c.name, r + " 속도 " + num(W.vPush) + " · " + num((W.ms - t0) / 1000.0) + " s");
+    }
+    W.lcPeriod = 12.5;
+    run(2500);
+  }
   noErrors("오류 없음");
 }
 

@@ -820,8 +820,9 @@ struct Machine {
   void startPush() {
     float rate = lcRate > 1.0f ? lcRate : 10.0f;
     float v = bProbe ? cfg[K_x_probe_v] : cfg[K_x_push_v];
-    float perSample = v / 80.0f;  // 80 Hz에서 샘플 사이에 가는 거리를 지킨다
-    if (v / rate > perSample) v = perSample * rate;
+    // 80 Hz 보드는 그대로. 개조 안 한 10 Hz 보드면 x_push_v10 (2 mm/s = 샘플 사이 0.2 mm, 2차 D-95)까지만,
+    // 10 Hz보다도 느리면 샘플 사이 거리가 0.2 mm를 넘지 않게 비례해서 더 줄인다
+    if (rate < 40.0f) v = fminf(v, cfg[K_x_push_v10] * fminf(1.0f, rate / 10.0f));
     det = BreakDetector(cfg[K_f_max], cfg[K_f_min], cfg[K_f_drop], (int)cfg[K_f_confirm]);
     bTouched = false;
     bStartX = posU(AX_X);
