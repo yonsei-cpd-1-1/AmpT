@@ -1,5 +1,5 @@
 // AmpT 라이브 화면. 서버가 보낸 사진과 값을 그리기만 한다 (이 화면은 기계로 아무것도 보내지 않는다).
-// 키: F 전체 화면 · D 다시 맞출 때 보는 화면 (전체 사진 + 찾는 범위 · 점수) · 1 전체 · 2 영상과 윤곽만 · R 폰 영상 다시 붙이기
+// 키: F 전체 화면 · D 다시 맞출 때 보는 화면 (전체 사진 + 찾는 범위 · 점수) · 1 전체 · 2 영상과 윤곽만 · R 폰 영상 다시 붙이기 · T 폰 영상 180° 돌리기
 
 import { connect } from "./net.js";
 import { drawHud } from "./hud.js";
@@ -201,9 +201,18 @@ function run() {
 function cam2(m) {
   const on = !!(m && m.view), sec = $("#cam2"), fr = sec.querySelector("iframe");
   document.body.classList.toggle("two", on);
+  S.flipBase = !!(m && m.flip);
+  flip2();
   sec.hidden = !on;
   if (on && fr.dataset.view !== m.view) { fr.dataset.view = m.view; fr.src = m.view; }
   if (!on && fr.dataset.view) { delete fr.dataset.view; fr.removeAttribute("src"); }
+}
+
+// 폰 영상 방향: 서버가 정한 기본 (폰을 드는 방향)을 T 키로 뒤집을 수 있다 (이 브라우저에 기억)
+function flip2() {
+  let t = false;
+  try { t = !!localStorage.getItem("ampt.flip2"); } catch (err) { /* 무시 */ }
+  document.body.classList.toggle("flip2", !!S.flipBase !== t);
 }
 
 function mode() {
@@ -276,6 +285,9 @@ addEventListener("keydown", (e) => {
     S.debug = !S.debug;
     net.reopen();
     hud();
+  } else if (k === "t") {            // 폰 영상이 거꾸로면 180° 돌린다 (이 브라우저에 기억)
+    try { localStorage.setItem("ampt.flip2", localStorage.getItem("ampt.flip2") ? "" : "1"); } catch (err) { /* 무시 */ }
+    flip2();
   } else if (k === "r") {            // 폰 영상이 멈춰 있으면 다시 붙인다
     const fr = $("#cam2 iframe");
     if (fr.dataset.view) fr.src = fr.dataset.view;

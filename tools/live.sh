@@ -42,8 +42,8 @@ case "${1:-}" in
       echo "서비스  $(systemctl --user is-active ampt-live 2>/dev/null || true) · 켜질 때 시작 $(loginctl show-user "$USER" -p Linger 2>/dev/null)"
     ' ;;
   push)
-    rsync -az --delete --exclude __pycache__ --exclude .pytest_cache live/ "$PI:AmpT/live/"
-    rsync -az --exclude __pycache__ --exclude .pytest_cache vision/v3/ "$PI:AmpT/vision/v3/"
+    rsync -az -e 'ssh -o ConnectTimeout=6' --delete --exclude __pycache__ --exclude .pytest_cache live/ "$PI:AmpT/live/"
+    rsync -az -e 'ssh -o ConnectTimeout=6' --exclude __pycache__ --exclude .pytest_cache vision/v3/ "$PI:AmpT/vision/v3/"
     "${SSH[@]}" 'cd ~/AmpT && python3 -m compileall -q live vision/v3 >/dev/null && echo "문법 확인 통과" && (systemctl --user restart ampt-live 2>/dev/null && echo "서비스 다시 시작" || echo "서비스가 아직 없음 → tools/live.sh install")'
     ;;
   install)
@@ -54,7 +54,7 @@ case "${1:-}" in
   logs)    "${SSH[@]}" 'journalctl --user-unit ampt-live -n 40 --no-pager' ;;
   url)     echo "같은 핫스팟: http://$HOST:8000   (이름이 안 잡히면 http://$("${SSH[@]}" "hostname -I | cut -d' ' -f1"):8000)" ;;
   state)   tool /state ;;
-  snap)    tool "/snap?name=${2:-k6}" POST; mkdir -p vision/shots_k6; rsync -az "$PI:k6/" vision/shots_k6/ && echo "→ vision/shots_k6/" ;;
+  snap)    tool "/snap?name=${2:-k6}" POST; mkdir -p vision/shots_k6; rsync -az -e 'ssh -o ConnectTimeout=6' "$PI:k6/" vision/shots_k6/ && echo "→ vision/shots_k6/" ;;
   poll)    tool "/poll/${2:?on 또는 off}" POST ;;
   reset)   tool /run/reset POST ;;
   cam2)    case "${2:-}" in

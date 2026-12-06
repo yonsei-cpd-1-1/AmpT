@@ -49,4 +49,5 @@ def push_url(sid: str) -> str:
 
 def msg(sid: str | None, ts: float = 0.0) -> dict:
     """화면으로 가는 메시지. 꺼져 있으면 view가 None."""
-    return {"t": "cam2", "ts": round(ts, 3), "view": L.CAM2_VIEW.format(id=sid) if sid else None}
+    return {"t": "cam2", "ts": round(ts, 3), "view": L.CAM2_VIEW.format(id=sid) if sid else None,
+            "flip": bool(L.CAM2_FLIP)}

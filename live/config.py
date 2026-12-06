@@ -46,6 +46,10 @@ SNAP_DIR = "~/k6"        # 도구 쪽 /snap이 원본 사진 + 판정을 저장�
 # 폰 Safari가 송출 링크를 열면 영상이 브라우저끼리 바로 간다 (Pi를 거치지 않는다). 화면에는 보기 링크를 칸으로 끼운다.
 # 스트림 이름은 이 파일에만 둔다 (저장소에 넣지 않는다). 파일이 있으면 폰 영상 칸이 뜬다 → tools/live.sh cam2 on|off
 CAM2_FILE = "~/.ampt_live_cam2"
+# 폰 영상을 화면에서 180° 돌려 보여 줄지. 폰의 '세로 방향 고정'이 꺼져 있으면 폰이 어느 쪽으로 눕든 똑바로 보내므로 False.
+# 고정이 켜져 있으면 세로 영상을 한쪽으로만 돌려 보내 (forcelandscape) 충전 단자 오른쪽일 때 거꾸로 나온다 → 고정을 끄거나 화면에서 T
+CAM2_FLIP = False
 CAM2_PUSH = ("https://vdo.ninja/?push={id}&webcam&autostart&facing=rear&audiodevice=0"
-             "&quality=1&forcelandscape&maxframerate=30&maxvideobitrate=2500")
-CAM2_VIEW = "https://vdo.ninja/?view={id}&cleanoutput&transparent&noaudio&videobitrate=2500&retry=10"
+             "&quality=1&forcelandscape&maxframerate=30&maxvideobitrate=2500&ptz")   # ptz: 폰이 지원하면 설정(톱니)에 줌이 뜬다
+# scale=100: 칸 크기에 맞춰 해상도를 낮추지 않는다 (가로 고정이면 긴 쪽을 잘못 재서 288 × 512까지 내려갔다)
+CAM2_VIEW = "https://vdo.ninja/?view={id}&cleanoutput&transparent&noaudio&videobitrate=2500&scale=100&retry=10"
