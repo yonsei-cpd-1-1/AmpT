@@ -178,7 +178,7 @@ void setup() {
   Serial1.setTX(PIN_UART_TX);
   Serial1.setRX(PIN_UART_RX);
   Serial1.begin(115200);
-  EEPROM.begin(1024);
+  EEPROM.begin(STORE_CAP);  // 설정 + 끌림 표
   M.begin(watchdog_enable_caused_reboot());
   ready = true;
   watchdog_enable(WATCHDOG_MS, true);  // 루프가 100 ms 넘게 멈추면 다시 켜짐 → EN 풀업으로 모터가 꺼짐

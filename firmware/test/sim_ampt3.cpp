@@ -49,9 +49,22 @@ struct World {
   double maxF = 0, maxX = 0;
   double vPush = 0, winX = 0, winF = 0;  // 앰플을 누르는 동안 X 속도 최대 (100 ms 창, mm/s)
   double dieAtX = 1e9;  // X가 여기를 넘으면 로드셀이 끊김
+  // 끌림 (12/6 밤 실측 모양): 앰플이 없어도 X 자리마다 걸리는 힘
+  bool drag = false;
+  double dragScale = 1, dragShift = 0, dragWob = 0, dragPhase = 0;  // 잰 때와 달라진 정도 (배율 · 밀림 mm · 물결 N)
+  double dragFric = 0.4, dragH = 0;  // 움직이는 방향 몫 (멈추면 일부 풀림)
+  bool xWasMoving = false;
+  bool xStuck = false;     // X 드라이버가 잠겨 펄스를 받아도 안 돎 (Q-98)
+  double hiX = 14.0;       // X 기계 끝 (옛 CAD). 12/6 기계는 x_max 16까지 감
+  bool lcAvg = false;      // HX711처럼 한 샘플 동안의 평균을 냄
+  double lcNoise = 0.05;   // 샘플 잡음 (± N, 고르게)
+  double fSum = 0;
+  int fN = 0;
   // 충돌 검사
   bool checkLocks = true;
   double needZ = 0;  // 레일이 돌 때 필요한 Z 높이 (지나가는 앰플)
+  double needCl = 5.5;    // 레일이 돌 때 필요한 클램프 열림 (앰플이 옆으로 지나감)
+  double minClRail = 99;  // 레일이 도는 동안 본 가장 닫힌 클램프 자리
   int servoUs = 0;
   bool servoOn = false;
   std::vector<std::string> errors;
@@ -119,6 +132,28 @@ bool hal_store_write(const uint8_t* buf, int n) {
 }
 
 // ───────────── 가짜 기계 1 ms ─────────────
+// 12/6 밤 앰플 없이 2 mm/s로 민 힘 (x_park 1에서 영점, logs/drag_20261206_2245…watched.csv 앞으로 구간). 13 너머는 이어 올림 [가정]
+static const double DRAG_X[] = {1.0, 1.3, 1.6, 2.1, 2.5, 2.8, 3.3, 3.7, 4.0, 4.4, 4.9, 5.3, 5.6, 6.0, 6.5, 6.9, 7.2, 7.7,
+                                8.1, 8.4, 8.8, 9.3, 9.7, 10.1, 10.4, 10.9, 11.3, 11.7, 12.0, 12.5, 12.9, 13.5, 14.5, 16.0, 30.0};
+static const double DRAG_F[] = {0, 0.01, 0.08, 0.19, 0.67, 1.63, 2.55, 3.47, 4.19, 4.62, 4.77, 4.95, 4.87, 4.48, 3.81, 3.18, 2.92, 2.38,
+                                1.89, 1.37, 1.25, 1.37, 1.47, 1.51, 1.88, 2.90, 3.99, 4.83, 5.29, 5.72, 6.36, 6.8, 7.3, 7.6, 7.6};
+static double dragProfile(double x) {
+  const int n = sizeof(DRAG_X) / sizeof(DRAG_X[0]);
+  if (x <= DRAG_X[0]) return DRAG_F[0];
+  for (int i = 1; i < n; i++)
+    if (x <= DRAG_X[i]) return DRAG_F[i - 1] + (DRAG_F[i] - DRAG_F[i - 1]) * (x - DRAG_X[i - 1]) / (DRAG_X[i] - DRAG_X[i - 1]);
+  return DRAG_F[n - 1];
+}
+// 자리 몫 P(x) + 방향 몫 (앞으로 +, 뒤로 −, 멈추면 0.4배로 풀림 — 12/6 13 mm에서 멈추자 6.3 → 5.6)
+static double dragForce() {
+  if (!W.drag) return 0;
+  bool mv = M && M->ax[AX_X].moving;
+  if (mv) W.dragH = M->ax[AX_X].sgn > 0 ? W.dragFric : -W.dragFric;
+  else if (W.xWasMoving) W.dragH *= 0.4;
+  W.xWasMoving = mv;
+  double x = W.mm(AX_X) - W.dragShift;
+  return W.dragScale * (dragProfile(x) - W.dragFric) + W.dragWob * sin(2.1 * x + W.dragPhase) + W.dragH;
+}
 static double ampForce() {
   if (!W.amp || W.broken) return 0;
   double f = W.stiff * (W.mm(AX_X) - W.touch);
@@ -143,13 +178,15 @@ static void physics() {
     if (!n) continue;
     if (!W.en[AXI[i].en]) W.err(std::string(AXI[i].name) + " EN이 꺼진 채 스텝");
     a.pos += a.sgn * n;
+    if (i == AX_X && W.xStuck) continue;
     W.phys[i] += n * ((W.dirLevel[i] != W.dirInv[i]) ? 1 : -1);
     stepped[i] = true;
     if (!W.firstStep[i]) W.firstStep[i] = W.ms;
     W.lastStep[i] = W.ms;
   }
   // 기계 끝 (넘어가면 부딪힘)
-  static const double LO[3] = {-1.0, -1.0, -4.2}, HI[3] = {14.0, 37.0, 7.4};
+  static const double LO[3] = {-1.0, -1.0, -4.2};
+  const double HI[3] = {W.hiX, 37.0, 7.4};
   for (int i = 0; i < 3; i++) {
     if (W.mm(i) < LO[i]) { W.phys[i] = LO[i] * AXI[i].spu; W.err(std::string(AXI[i].name) + " 기계 끝에 부딪힘 (−)"); }
     if (W.mm(i) > HI[i]) { W.phys[i] = HI[i] * AXI[i].spu; W.err(std::string(AXI[i].name) + " 기계 끝에 부딪힘 (+)"); }
@@ -165,7 +202,8 @@ static void physics() {
   if (W.checkLocks) {
     if (stepped[AX_RAIL]) {
       if (W.mm(AX_X) > 1.5) W.err("레일이 도는데 X가 나와 있음");
-      if (W.mm(AX_CL) < 5.5) W.err("레일이 도는데 클램프가 닫혀 있음");
+      if (W.mm(AX_CL) < W.needCl) W.err("레일이 도는데 클램프가 닫혀 있음");
+      if (W.mm(AX_CL) < W.minClRail) W.minClRail = W.mm(AX_CL);
       if (stepped[AX_ROT]) W.err("레일이 도는데 회전도 돎");
       if (W.mm(AX_Z) < W.needZ - 0.3) W.err("레일이 도는데 Z가 지나가는 앰플보다 낮음");
     }
@@ -184,10 +222,16 @@ static void physics() {
     W.winX = W.mm(AX_X);
     W.winF = f;
   }
+  double fl = f + dragForce();
+  W.fSum += fl;
+  W.fN++;
   if (W.ms >= W.lcNext) {
     W.lcNext += W.lcPeriod;
+    double fs = W.lcAvg && W.fN ? W.fSum / W.fN : fl;
+    W.fSum = 0;
+    W.fN = 0;
     if (!W.lcDead && W.mm(AX_X) < W.dieAtX) {
-      W.lcRaw = lround(W.lcZero + (f + 0.05 * W.rnd()) * W.cpn);
+      W.lcRaw = lround(W.lcZero + (fs + W.lcNoise * W.rnd()) * W.cpn);
       W.lcReady = true;
     }
   }
@@ -357,7 +401,7 @@ static void t_home() {
   check(starts(r, "OK HOME"), "HOME 끝", r);
   check(near(W.mm(AX_X), 1.0, 0.03), "X = 후퇴 자리 1.0", num(W.mm(AX_X)));
   check(near(W.mm(AX_Z), 34.5, 0.03), "Z = 10 mL 높이 34.5", num(W.mm(AX_Z)));
-  check(near(W.mm(AX_CL), 6.2, 0.03), "클램프 = 열림 6.2", num(W.mm(AX_CL)));
+  check(near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "클램프 = 쉬는 자리 6.2 (스위치 안 눌림)", num(W.mm(AX_CL)));
   double d = remainder(W.mm(AX_RAIL) - W.hallAt, 448.0);
   check(fabs(d) < 0.1, "레일 = 자석 가운데 (요람 0 = k3)", num(d));
   check(W.firstStep[AX_X] < W.firstStep[AX_CL] && W.firstStep[AX_CL] < W.firstStep[AX_Z] &&
@@ -396,6 +440,37 @@ static void t_home() {
   r = send("HOME z", 20000);
   check(starts(r, "ERR HOME z SWITCH"), "Z 스위치 선이 빠지면 ERR HOME SWITCH", r);
   check(W.mm(AX_Z) > 20.0, "그때 Z는 내려가지 않고 위로만 5 mm", num(W.mm(AX_Z)));
+  // 클램프: 평소엔 쉬는 자리 (스위치 안 눌림), 레일이 돌 때만 스위치 너머 지나가는 자리 (12/6)
+  freshWorld();
+  calibrate();
+  send("SET cl_open 7.1");
+  send("HOME x", 20000);
+  r = send("HOME cl", 20000);
+  check(starts(r, "OK HOME") && near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "지나가는 자리가 7.1이어도 HOME cl은 쉬는 자리 6.2에서 끝 · 스위치 안 눌림", r + " CL=" + num(W.mm(AX_CL)));
+  r = send("GO cl 7.1", 6000);
+  check(starts(r, "OK GO") && near(W.mm(AX_CL), 7.1, 0.03) && W.swOn[SW_CL], "손으로 스위치 너머 7.1까지 열기 (ERR LIMIT 아님)", r);
+  r = send("GO cl 7.3", 6000);
+  check(starts(r, "ERR RANGE cl"), "지나가는 자리보다 더는 못 엶", r);
+  r = send("GO cl 4.0", 6000);
+  check(starts(r, "OK GO") && near(W.mm(AX_CL), 4.0, 0.03), "스위치가 눌린 자리에서 닫기", r);
+  send("GO cl 7.1", 6000);
+  r = send("HOME cl", 20000);
+  check(starts(r, "OK HOME") && near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "스위치 너머에서 다시 HOME cl → 쉬는 자리", r + " CL=" + num(W.mm(AX_CL)));
+  send("GO cl 3.0", 6000);
+  W.phys[AX_CL] += 3.5 * SPU_CL;  // 스텝을 잃어 실제는 6.5
+  r = send("GO cl 3.6", 6000);
+  check(starts(r, "ERR LIMIT cl"), "닫힌 쪽 (센 위치 3.x)에서 스위치가 눌리면 여전히 ERR LIMIT", r);
+  W.errors.clear();
+  send("HOME cl", 20000);
+  send("SET cl_rest 6.6");
+  r = send("HOME cl", 20000);
+  check(starts(r, "ERR HOME cl PARK") && has(r, "cl_rest"), "쉬는 자리에서도 스위치가 눌려 있으면 ERR HOME cl PARK (cl_rest를 더 작게)", r);
+  send("SET cl_rest 6.2");
+  r = send("SET cl_open 50.5");
+  check(starts(r, "ERR RANGE"), "지나가는 자리 범위 검사 (50)", r);
+  r = send("SET cl_rest 10.5");
+  check(starts(r, "ERR RANGE"), "쉬는 자리 범위 검사 (10)", r);
+  W.errors.clear();
   // 홀이 없음
   freshWorld();
   calibrate();
@@ -522,6 +597,59 @@ static void t_locks() {
   noErrors("인터록 덕에 부딪힘 없음");
 }
 
+// 레일이 돌 때만 클램프를 지나가는 자리로 벌리고, 끝나면 쉬는 자리로 닫음 (12/6 박도울: 평소엔 벌려 두지 않음)
+static void t_pass() {
+  printf("4-2. 클램프 지나가는 자리 (레일이 돌 때만)\n");
+  freshWorld();
+  calibrate();
+  send("SET cl_open 7.1");
+  W.needCl = 7.0;
+  W.needZ = 0;
+  std::string r = send("HOME", 60000);
+  check(starts(r, "OK HOME") && near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "HOME 끝 = 쉬는 자리 6.2 · 스위치 안 눌림", r + " CL=" + num(W.mm(AX_CL)));
+  check(W.minClRail > 7.05, "레일 원점을 찾는 동안 클램프는 늘 지나가는 자리 7.1", num(W.minClRail));
+  noErrors("HOME — 부딪힘 없음");
+  W.minClRail = 99;
+  r = send("RAIL 1 0", 8000);
+  check(starts(r, "OK RAIL CELL=1") && near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "RAIL: 벌림 → 레일 → 쉬는 자리로 닫고 끝", r + " CL=" + num(W.mm(AX_CL)));
+  check(W.minClRail > 7.05, "레일이 도는 동안 클램프 7.1", num(W.minClRail));
+  r = send("JOG rail 5");
+  check(starts(r, "ERR LOCK CLAMP"), "쉬는 자리에서는 레일을 손으로 못 돌림", r);
+  send("GO cl 7.1", 6000);
+  r = send("JOG rail 5", 6000);
+  check(starts(r, "OK JOG"), "지나가는 자리로 벌린 뒤에는 JOG rail", r);
+  r = send("RAIL 0 0", 8000);
+  check(starts(r, "OK RAIL CELL=1") && near(W.mm(AX_CL), 6.2, 0.03), "RAIL 0 → 칸 자리로 돌아오고 쉬는 자리로 닫음", r + " CL=" + num(W.mm(AX_CL)));
+  noErrors("RAIL · JOG rail — 부딪힘 없음");
+  // 레일이 도는 중 STOP → 클램프는 벌린 채 (앰플이 걸쳐 있을 수 있어 닫지 않음) → RAIL 0으로 마저 가면 닫힘
+  int id = sendAsync("RAIL 4 0");
+  run(600);
+  send("STOP");
+  r = answer(id, 3000);
+  check(starts(r, "ERR"), "STOP → RAIL 끊김", r);
+  check(W.mm(AX_CL) > 7.05, "끊긴 뒤 클램프는 지나가는 자리에 남음", num(W.mm(AX_CL)));
+  run(1500);
+  send("RESUME");
+  r = send("RAIL 0 0", 8000);
+  check(starts(r, "OK RAIL CELL=5") && near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "RAIL 0으로 마저 가면 쉬는 자리로 닫힘", r + " CL=" + num(W.mm(AX_CL)));
+  // 쉬는 자리에서 Z · 서보 · 깨기가 되고, 깨기 끝도 쉬는 자리
+  r = send("ZSET 1", 8000);
+  check(starts(r, "OK ZSET"), "쉬는 자리에서 ZSET", r);
+  r = send("SERVO 1", 3000);
+  check(starts(r, "OK SERVO"), "쉬는 자리에서 SERVO", r);
+  ampoule(80, 35);
+  r = send("BREAK 1", 10000);
+  check(starts(r, "OK BREAK") && near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "BREAK 끝 = 쉬는 자리 6.2 (지나가는 자리 아님)", r + " CL=" + num(W.mm(AX_CL)));
+  W.amp = false;
+  // HOME rail만 해도 벌렸다 닫음
+  send("ZSET 10", 8000);
+  W.minClRail = 99;
+  r = send("HOME rail", 30000);
+  check(starts(r, "OK HOME") && near(W.mm(AX_CL), 6.2, 0.03) && W.minClRail > 7.05, "HOME rail도 벌렸다 닫음", r + " CL=" + num(W.mm(AX_CL)) + " min=" + num(W.minClRail));
+  noErrors("부딪힘 없음");
+  W.needCl = 5.5;
+}
+
 static void t_review() {
   printf("11. 검토에서 나온 것\n");
   homed();
@@ -608,15 +736,17 @@ static void t_review() {
     from = W.out.size();
     r = send("RAIL 6 0", 8000);  // 10칸 = 요람 5가 다시 k0 (자석도 한 번 지나감)
     std::string ev = lastWith("EV HALL", from);
-    check(starts(r, "OK RAIL CELL=10 CRADLE=5") && near(W.mm(AX_RAIL) - p0, 560.0 - 0.4, 0.08) && !ev.empty() && fabs(field(ev, "ERR")) < 0.3 && !has(ev, "STOP"),
-          "한 바퀴 뒤에도 같은 자리 · 홀 오차는 그대로 작음", r + " / " + ev);
+    // 자석을 지나며 홀로 고친 만큼은 1 ms 읽기 간격 (145 mm/s → 0.145 mm) 안에서 흔들림 → 0.2. 그 뒤 요람 보정은 이 자리 기준으로 정확히
+    check(starts(r, "OK RAIL CELL=10 CRADLE=5") && near(W.mm(AX_RAIL) - p0, 560.0 - 0.4, 0.2) && !ev.empty() && fabs(field(ev, "ERR")) < 0.3 && !has(ev, "STOP"),
+          "한 바퀴 뒤에도 같은 자리 · 홀 오차는 그대로 작음", r + " / " + ev + " " + num(W.mm(AX_RAIL) - p0));
+    double p10 = W.mm(AX_RAIL);  // 요람 5가 k0 (cr_5 0.4)
     send("SET cr_5 0.9");
     r = send("RAIL 0 0", 8000);
-    check(near(W.mm(AX_RAIL) - p0, 560.0 - 0.9, 0.08), "값을 고치고 RAIL 0 → 그 자리에서 바로 다시 맞춤", num(W.mm(AX_RAIL) - p0));
+    check(near(W.mm(AX_RAIL) - p10, -0.5, 0.06), "값을 고치고 RAIL 0 → 그 자리에서 바로 다시 맞춤 (0.5 mm 더 덜 감)", num(W.mm(AX_RAIL) - p10));
     send("SET cr_k 6");  // 회전 자리 k6 기준: 10칸이면 k6에는 요람 7
     send("SET cr_7 -0.5");
     r = send("RAIL 0 0", 8000);
-    check(starts(r, "OK RAIL CELL=10 CRADLE=7") && near(W.mm(AX_RAIL) - p0, 560.0 + 0.5, 0.08), "cr_k 6 = 회전 자리에 온 요람으로 맞춤", r + " " + num(W.mm(AX_RAIL) - p0));
+    check(starts(r, "OK RAIL CELL=10 CRADLE=7") && near(W.mm(AX_RAIL) - p10, 0.4 + 0.5, 0.06), "cr_k 6 = 회전 자리에 온 요람으로 맞춤", r + " " + num(W.mm(AX_RAIL) - p10));
     r = send("SET cr_3 9");
     check(starts(r, "ERR RANGE"), "보정은 ±5 mm 안", r);
     noErrors("오류 없음");
@@ -815,6 +945,210 @@ static void t_break() {
     run(2500);
   }
   noErrors("오류 없음");
+}
+
+// 끌림 빼기 (B) · 위치로 깨기 (A) — 12/6 밤: 앰플 없이도 X 자리마다 0~6 N이 걸려 5 mL 파단 (닿은 뒤 1.8 N)이 묻힘
+static void dragMachine() {  // 기계와 같게: x_touch_5 11.5 · x_max 16 · f_max 40 · 10 Hz 로드셀 · 오늘 잰 끌림
+  homed();
+  send("SET x_touch_5 11.5");
+  send("SET x_touch_1 11.4");
+  send("SET x_max 16");
+  send("SET f_max 40");
+  send("SET d_5 2");
+  send("SET d_1 2");
+  send("ZSET 5", 8000);
+  W.lcPeriod = 89;
+  W.lcAvg = true;
+  W.lcNoise = 0.15;  // 샘플마다 잡음 (두 번 잰 사이 차이는 아래 '끌림이 달라졌을 때'에서 따로)
+  W.drag = true;
+  W.hiX = 17.0;
+  W.touch = 11.5;
+  run(3000);
+  W.errors.clear();
+}
+static int commas(const std::string& t) { return (int)std::count(t.begin(), t.end(), ','); }
+static void t_drag() {
+  printf("5-2. 끌림 빼기 (DRAG) · 위치로 깨기 (brk_pos)\n");
+  dragMachine();
+  std::string r;
+  // 표 없이 (지금 기계). 빠른 접근 중 끌림 봉우리 (x 5, 4.95 N) + 후퇴 뒤 영점 (−0.5 N)이 '먼저 닿음' 5 N을 넘는다
+  // → 표가 없으면 닿는 위치 4 mm 앞부터만 봄
+  r = send("PROBE 5", 30000);
+  check(starts(r, "OK PROBE") && field(r, "X") < 5, "표 없이 PROBE: 끌림 (x 3 근처 2 N)에서 멈춰 틀린 자리를 알려 줌", r);
+  send("SET brk_pos 0");
+  ampoule(2.5, 1.8);
+  r = send("BREAK 5", 30000);
+  check(starts(r, "ERR NOBREAK") && W.broken, "표 없이 · brk_pos 0: 5 mL는 깨졌는데 ERR NOBREAK (12/6 기계와 같음)", r);
+  send("SET brk_pos 1");
+  ampoule(2.5, 1.8);
+  W.maxX = 0;
+  r = send("BREAK 5", 30000);
+  check(starts(r, "OK BREAK POS") && W.broken && near(W.maxX, 13.5, 0.05) && has(r, "TOUCH=1"),
+        "위치로 깨기 (brk_pos 1): 닿는 위치 + d_5 = 13.5까지 밀고 OK BREAK POS", r + " maxX=" + num(W.maxX));
+  check(near(field(r, "X"), 13.5 - 11.5, 0.6), "POS의 X = 닿은 자리부터 민 거리", r);
+  send("SET d_5 6");
+  ampoule(2.5, 1.8);
+  r = send("BREAK 5", 30000);
+  check(starts(r, "ERR NOBREAK LIMIT") && has(r, "d_5"), "x_touch + d가 x_max를 넘으면 POS가 아니라 ERR NOBREAK LIMIT (d_5를 줄이라고)", r);
+  send("SET d_5 2");
+  // 표 없이도 닿는 위치가 4 mm 안에서 틀리면 여전히 멈춤
+  ampoule(80, 1000);
+  W.touch = 9.0;
+  r = send("BREAK 5", 30000);
+  check(starts(r, "ERR TOUCH EARLY"), "표 없이: 실제 닿는 자리가 2.5 mm 앞이면 ERR TOUCH EARLY", r);
+  W.touch = 11.5;
+  send("HOME x", 20000);
+
+  // 앰플 없이 끌림 표 (B)
+  W.amp = false;
+  size_t from = W.out.size();
+  r = send("DRAG 5 3", 120000);
+  check(starts(r, "OK DRAG 5 N=3") && has(r, "STOP=10.50/") && field(r, "X") <= 1.2 && has(r, "~13.9"), "DRAG 5 3: 세 번 밀어 표 (BREAK 영점 자리 10.5에서 멈춰 잼, 끝 ≈ 13.5 + 0.5)", r);
+  check(field(r, "SPREAD") < 0.35, "세 번 사이 차이 작음", r);
+  check(near(W.mm(AX_X), 1.0, 0.03) && near(W.mm(AX_CL), 6.2, 0.03) && !seen("EV ", from), "끝나면 후퇴 · 쉬는 자리, EV 줄 없음");
+  int forces = 0;
+  for (size_t i = from; i < W.out.size(); i++) forces += starts(W.out[i].s, "FORCE ");
+  check(forces > 60, "DRAG도 FORCE 줄", std::to_string(forces));
+  from = W.out.size();
+  r = send("DRAG 5 DUMP");
+  {
+    std::vector<double> d;
+    for (size_t i = from; i < W.out.size(); i++)
+      if (starts(W.out[i].s, "DRAGPT 5 ")) {
+        double x, F;
+        sscanf(W.out[i].s.c_str() + 9, "%lf,%lf", &x, &F);
+        if (x < 1.6 || (x > 10.3 && x < 10.9)) continue;  // 출발 · 멈췄다 다시 출발하는 구간
+        d.push_back(F - dragProfile(x));
+      }
+    double mu = 0, worst = 0;
+    for (double v : d) mu += v / d.size();
+    for (double v : d) worst = std::max(worst, fabs(v - mu));
+    check(d.size() > 50 && worst < 0.5, "표 모양 = 실제 끌림 모양 (오차 0.5 N 안 — 10 Hz 샘플이 0.09 mm 늦게 읽는 몫 포함, BREAK도 같음)", std::to_string(d.size()) + "칸, 최대 " + num(worst));
+  }
+  r = send("DRAG");
+  check(starts(r, "OK DRAG") && has(r, " 5:1.10~13.90/3회") && has(r, " 1:-"), "DRAG 목록", r);
+
+  // 표를 빼고 힘으로 잡음
+  send("SET f_min 1.0");  // 10 Hz로 본 5 mL 최고 힘이 1.2~1.5라서 (아래 비교: 1.0이 거짓 OK 없이 가장 많이 힘으로 잡음)
+  send("SET f_touch 0.8");
+  ampoule(2.5, 1.8);
+  W.maxX = 0;
+  from = W.out.size();
+  r = send("BREAK 5", 30000);
+  double xb = 11.5 + 1.8 / 2.5;
+  check(starts(r, "OK BREAK F=") && W.broken, "표를 빼면 5 mL 파단을 힘으로 잡음 (POS 아님)", r);
+  check(near(field(r, "F"), 1.4, 0.45), "최고 힘 1~1.9 N (끌림을 뺀 앰플 몫 — 10 Hz라 깨지기 직전 샘플은 1.8보다 작음)", r);
+  check(W.maxX < xb + 0.6, "깨진 뒤 0.6 mm 안에 물러남", num(W.maxX - xb));
+  check(commas(lastWith("FORCE ", from)) == 3, "FORCE 줄에 뺀 힘 · 날 힘 둘 다", lastWith("FORCE ", from));
+  // PROBE도 끌림을 빼고
+  ampoule(2.5, 1000);
+  r = send("PROBE 5", 30000);
+  check(starts(r, "OK PROBE") && near(field(r, "X"), 11.5 + 0.8 / 2.5, 0.3), "표를 빼면 PROBE가 진짜 닿는 자리 (11.5 + 0.8 N 몫)", r);
+  // brk_pos 2: 힘은 기록만, 늘 끝까지
+  send("SET brk_pos 2");
+  ampoule(2.5, 1.8);
+  W.maxX = 0;
+  r = send("BREAK 5", 30000);
+  check(starts(r, "OK BREAK POS") && W.broken && near(W.maxX, 13.5, 0.05) && near(field(r, "SEEN"), xb, 0.6),
+        "brk_pos 2: 끝까지 밀고, 힘으로 본 파단 자리는 SEEN=", r);
+  send("SET brk_pos 1");
+  // 1 mL (표는 크기마다)
+  send("ZSET 1", 8000);
+  send("SERVO 1", 3000);
+  W.amp = false;
+  r = send("DRAG 1 2", 90000);
+  check(starts(r, "OK DRAG 1 N=2") && has(r, "STOP=10.40/"), "DRAG 1 2", r);
+  ampoule(3.0, 3.5);
+  W.touch = 11.4;
+  r = send("BREAK 1", 30000);
+  check(starts(r, "OK BREAK F=") && W.broken && near(field(r, "F"), 3.5, 0.6), "1 mL도 힘으로 잡음", r);
+  W.touch = 11.5;
+  send("SERVO 5", 3000);
+  send("ZSET 5", 8000);
+
+  // 끌림이 잴 때와 달라졌을 때 (12/6 두 번 잰 차이: 대부분 0.4 N 안, 가장 큰 곳 약 1 N) — f_min 1.2 · 1.0 비교
+  for (double fmin : {1.2, 1.0}) {
+    send("SET f_min " + num(fmin));
+    int byF = 0, byPos = 0, wrong = 0, errs = 0;
+    std::string bad;
+    for (int k = 0; k < 24; k++) {
+      W.dragScale = 1 + 0.08 * W.rnd();
+      W.dragShift = 0.15 * W.rnd();
+      W.dragWob = 0.3 * fabs(W.rnd());
+      W.dragPhase = 3 * W.rnd();
+      ampoule(2.5, 1.8);
+      r = send("BREAK 5", 30000);
+      if (starts(r, "OK BREAK") && !W.broken) wrong++, bad += r + "; ";
+      else if (starts(r, "OK BREAK POS")) byPos++;
+      else if (starts(r, "OK BREAK F")) byF++;
+      else errs++, bad += r + "; ";
+    }
+    printf("     f_min %.1f, 끌림이 ±8 %% · ±0.15 mm · 물결 0.3 N 달라져도 (24번): 힘으로 %d · 위치로 %d · 안 깨졌는데 OK %d · 오류 %d\n", fmin, byF, byPos, wrong, errs);
+    check(wrong == 0 && errs == 0, fmin > 1.1 ? "f_min 1.2: 끌림이 달라져도 안 깨진 채 OK가 없고 오류도 없음" : "f_min 1.0: 〃", bad);
+  }
+  send("SET f_min 1.0");
+  W.dragScale = 1;
+  W.dragShift = W.dragWob = 0;
+
+  // X 드라이버가 잠겨 안 돎 (Q-98, 12/7 밤 BREAK 5가 그대로 OK BREAK POS를 냄) → 표로 알아챔
+  ampoule(2.5, 1.8);
+  W.xStuck = true;
+  r = send("BREAK 5", 30000);
+  check(starts(r, "ERR XSTUCK") && !W.broken, "X가 안 돌면 OK가 아니라 ERR XSTUCK", r);
+  check(!has(send("STATUS"), "HOMED=X"), "그때 X 원점을 버림");
+  W.amp = false;
+  r = send("DRAG 5", 60000);
+  check(starts(r, "ERR NOTHOMED x"), "원점 없으면 DRAG 안 함", r);
+  W.xStuck = false;
+  send("HOME x", 20000);
+  std::string tab = send("DRAG");
+  W.xStuck = true;
+  r = send("DRAG 5", 60000);
+  check(starts(r, "ERR DRAG FLAT"), "X가 안 돌 때 DRAG = ERR DRAG FLAT", r);
+  check(send("DRAG") == tab, "그때 표는 그대로", tab);
+  W.xStuck = false;
+  W.phys[AX_X] = 1.0 * SPU_X;
+  send("HOME x", 20000);
+  // 표가 있어도 닿는 위치가 틀리면 빠른 접근 중 멈춤
+  ampoule(80, 1000);
+  W.touch = 8.0;
+  r = send("BREAK 5", 30000);
+  check(starts(r, "ERR TOUCH EARLY"), "표가 있어도 x_touch가 틀리면 ERR TOUCH EARLY", r);
+  W.touch = 11.5;
+  send("HOME x", 20000);
+  // 앰플이 있거나 걸리면 DRAG가 멈추고 표는 그대로
+  std::string before = send("DRAG");
+  ampoule(150, 1000);
+  r = send("DRAG 5", 60000);
+  check(starts(r, "ERR DRAG FMAX") && W.maxF < 40, "DRAG 중 20 N 넘으면 멈춤 (ERR DRAG FMAX)", r + " 실제 " + num(W.maxF));
+  check(send("DRAG") == before, "그때 표는 그대로", before);
+  W.amp = false;
+  // STOP으로 끊어도 표는 그대로
+  int id = sendAsync("DRAG 5 2");
+  run(4000);
+  send("STOP");
+  r = answer(id, 3000);
+  check(starts(r, "ERR"), "STOP → DRAG 끊김", r);
+  run(2000);  // STOP은 서서히 세움
+  send("RESUME");
+  check(send("DRAG") == before, "끊긴 DRAG는 표를 안 바꿈", before);
+  // 저장 · 지우기
+  r = send("SAVE");
+  check(starts(r, "OK SAVE") && has(r, "DRAG 2"), "SAVE가 끌림 표 둘도 저장", r);
+  boot();
+  r = send("DRAG");
+  check(has(r, " 5:1.10~13.90/3회") && has(r, " 1:1.00~13.80/2회"), "다시 켜도 표가 남음", r);
+  r = send("DRAG 5 OFF");
+  check(starts(r, "OK DRAG 5 OFF") && has(send("DRAG"), " 5:-"), "DRAG 5 OFF", r);
+  send("DEFAULTS");
+  r = send("DRAG");
+  check(has(r, " 1:-") && has(r, " 5:-"), "DEFAULTS는 표도 지움", r);
+  send("SAVE");
+  boot();
+  check(has(send("DRAG"), " 1:-"), "DEFAULTS → SAVE면 플래시에서도 지워짐");
+  W.drag = false;
+  W.lcAvg = false;
+  W.lcNoise = 0.05;
 }
 
 static void t_door() {
@@ -1079,7 +1413,9 @@ int main(int argc, char** argv) {
   t_home();
   t_rail();
   t_locks();
+  t_pass();
   t_break();
+  t_drag();
   t_door();
   t_config();
   t_jog();
