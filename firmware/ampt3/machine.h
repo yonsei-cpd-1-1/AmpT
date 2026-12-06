@@ -211,11 +211,12 @@ struct Machine {
     if (id >= 0) n = snprintf(b, sizeof(b), "#%ld ", (long)id);
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(b + n, sizeof(b) - n - 32, fmt, ap);
+    vsnprintf(b + n, sizeof(b) - n - 48, fmt, ap);  // 뒤 표시 세 개 (최대 36자) 자리
     va_end(ap);
     if (!strncmp(b + n, "OK", 2)) {
       if (cfg[K_door_ignore] > 0.5f) strcat(b, " !DOOR_IGNORE");
       if (cfg[K_lock_ignore] > 0.5f) strcat(b, " !LOCK_IGNORE");
+      if (cfg[K_jog_free] > 0.5f) strcat(b, " !JOG_FREE");
     }
     strcat(b, "\n");
     hal_write(port == P_UART ? P_BOTH : port, b);
@@ -1662,6 +1663,10 @@ struct Machine {
     float cap = lin ? 5.0f : i == AX_RAIL ? 60.0f : 720.0f;
     if (lin || (i == AX_RAIL && !homed[i])) sp = fminf(sp, lin ? cfg[K_home_v] : cfg[K_rail_home_v]);
     if (i == AX_RAIL && homed[i]) cap = RAIL_LAP_MM;
+    if (!lin && !homed[i] && cfg[K_jog_free] > 0.5f) {  // 책상 시험: 원점 전에도 크게 · 빠르게 (속도는 rail_v · rot_v까지)
+      cap = i == AX_RAIL ? JOG_FREE_RAIL_MM : JOG_FREE_ROT_DEG;
+      sp = fminf(spd > 0 ? spd : dflt, vmax);
+    }
     if (fabsf(val) > cap) return reply(port, id, "ERR RANGE %s 한 번에 %.0f까지%s", AXI[i].name, cap, lin ? " (원점 전)" : "");
     owner[i] = &jMove[i];
     start(jMove[i], port, id);
@@ -1723,6 +1728,7 @@ struct Machine {
     listBlank(nb, sizeof(nb));
     if (cfg[K_door_ignore] > 0.5f) strcat(warn, "DOOR_IGNORE");
     if (cfg[K_lock_ignore] > 0.5f) strcat(warn, warn[0] ? "+LOCK_IGNORE" : "LOCK_IGNORE");
+    if (cfg[K_jog_free] > 0.5f) strcat(warn, warn[0] ? "+JOG_FREE" : "JOG_FREE");
     if (lcBad) strcat(warn, warn[0] ? "+LC_STUCK" : "LC_STUCK");  // 로드셀 값이 굳음 (선 · HX711)
     char b[600];
     snprintf(b, sizeof(b),

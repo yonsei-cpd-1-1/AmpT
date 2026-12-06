@@ -1306,6 +1306,27 @@ static void t_jog() {
   check(starts(r, "OK FREE") && !W.en[0] && !W.en[1], "FREE → 모터 풀림", r);
   r = send("ZSET 2");
   check(starts(r, "ERR NOTHOMED"), "FREE 뒤에는 HOME부터", r);
+  // 책상 시험 jog_free: 원점 전 순환 · 정렬을 한 번에 10바퀴까지
+  W.checkLocks = false;
+  send("SET lock_ignore 1");
+  r = send("JOG rail 120");
+  check(starts(r, "ERR RANGE rail"), "원점 전 순환 JOG는 60 mm까지", r);
+  double r0 = W.mm(AX_RAIL), q0 = W.mm(AX_ROT);
+  r = send("SET jog_free 1");
+  check(starts(r, "OK SET jog_free") && has(r, "!JOG_FREE"), "jog_free 켜면 OK 줄에 표시", r);
+  r = send("JOG rail -1200 145", 20000);
+  check(starts(r, "OK JOG") && near(W.mm(AX_RAIL), r0 - 1200, 0.1), "jog_free면 순환 10바퀴 (145 mm/s)", r);
+  r = send("JOG rail 1300");
+  check(starts(r, "ERR RANGE rail"), "jog_free도 한 번에 10바퀴까지", r);
+  r = send("JOG rot 3600", 30000);
+  check(starts(r, "OK JOG") && near(W.mm(AX_ROT), q0 + 3600, 0.5), "jog_free면 정렬 10바퀴", r);
+  r = send("STATUS");
+  check(has(r, "JOG_FREE"), "STATUS WARN에 JOG_FREE", r);
+  send("SET jog_free 0");
+  r = send("JOG rail 120");
+  check(starts(r, "ERR RANGE rail"), "jog_free 끄면 다시 60 mm까지", r);
+  send("SET lock_ignore 0");
+  W.checkLocks = true;
   // UART로 온 명령
   size_t from = W.out.size();
   raw("#77 PING", P_UART);

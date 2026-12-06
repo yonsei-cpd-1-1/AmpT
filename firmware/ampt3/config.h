@@ -29,7 +29,7 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
 // 순서 = X, Z, 클램프, 순환, 회전
 #define PINS_STEP {2, 4, 6, 8, 10}
 #define PINS_DIR {3, 5, 7, 9, 11}
-#define SPU_X 800.0f        // 스텝/mm — 1/8, T8 리드 2 (12/6 실측: 리드 8로 알고 200이었을 때 명령 8 mm → 실제 2 mm)
+#define SPU_X 800.0f        // 스텝/mm — 1/32, T8 리드 8 (#3 DIP MS2 · MS3 ON. 12/6엔 리드 2로 봤으나 DIP가 1/32였던 것 — 12/7 확인, 1/32 그대로 둠)
 #define SPU_Z 533.33333f    // 1/4, TMR8 리드 1.5 (벨트 1:1)
 #define SPU_CL 800.0f       // 1/4, M6 피치 1 (조 하나 기준)
 #define SPU_RAIL 26.666667f // 1/16, GT2 60T (120 mm/바퀴)
@@ -59,7 +59,7 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
   /* X 푸셔 */ \
   X(x_park, 1.0f, 0.2f, 10, 1, "X 후퇴 자리 [가정]") \
   X(x_max, 12.5f, 1, 40, 1, "X 한계 [CAD 행정 11.6 + 여유, 기계에서 확인]") \
-  X(x_v, 10, 1, 15, 1, "X 접근 · 후퇴 mm/s (리드 2라 10이면 초당 5바퀴)") \
+  X(x_v, 10, 1, 15, 1, "X 접근 · 후퇴 mm/s (1/32라 10이면 8 kHz 상한, 초당 1.25바퀴)") \
   X(x_a, 400, 10, 2000, 1, "X 가속 mm/s2 [가정]") \
   X(x_push_v, 2.5f, 0.1f, 10, 1, "파단 속도 mm/s (80 Hz 로드셀일 때)") \
   X(x_push_v10, 2.0f, 0.1f, 5, 1, "로드셀이 40 Hz 밑 (개조 안 한 10 Hz 보드)일 때 파단 · PROBE 속도 상한 mm/s [D-95 2차 10 Hz + 2 mm/s]") \
@@ -134,9 +134,12 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
   X(door_rail_hold, 0, 0, 1, 1, "1 = 문이 열려도 레일 모터는 붙잡음 (기본은 ③-B대로 끔)") \
   /* 시험용 — 저장 안 됨, 껐다 켜면 0. 켜 둔 동안 모든 OK 줄에 표시 */ \
   X(door_ignore, 0, 0, 1, 0, "1 = 앞문 리드를 안 봄 (케이스 달기 전)") \
-  X(lock_ignore, 0, 0, 1, 0, "1 = 축끼리 인터록을 안 봄 (덜 조립된 기계에서 축 하나씩)")
+  X(lock_ignore, 0, 0, 1, 0, "1 = 축끼리 인터록을 안 봄 (덜 조립된 기계에서 축 하나씩)") \
+  X(jog_free, 0, 0, 1, 0, "1 = 원점 전 순환 · 정렬 JOG 한도를 풂 (한 번에 10바퀴, 속도는 rail_v · rot_v까지 — 책상 시험)")
 
 // 그 밖의 상수
+#define JOG_FREE_RAIL_MM 1200.0f  // jog_free일 때 원점 전 순환 JOG 한 번 = 풀리 10바퀴 (60T 120 mm/바퀴)
+#define JOG_FREE_ROT_DEG 3600.0f  // jog_free일 때 정렬 JOG 한 번 = 10바퀴
 #define SW_DEBOUNCE_MS 3
 #define POS_TOL 0.05f        // 자리 비교 여유 (mm)
 #define HALL_FLAT 60         // 25 mm를 가는 동안 홀 값이 이보다 덜 변하면 자석 없는 구간 (ADC)
