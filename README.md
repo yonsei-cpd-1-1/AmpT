@@ -9,7 +9,7 @@ OPC 유리 앰플을 한 개씩 자동으로 굽혀 따고, 파편은 그 자리
 | 폴더 | 내용 | 언어 |
 |---|---|---|
 | `firmware/` | Pico 2 제어 코드 — **3차 `ampt3`** (스텝 5축 · 서보 · 로드셀 · 홀 · 앞문, 맥 시뮬레이터 시험 포함) · 3차 벤치 시험 `bench3` · 2차 `ampt`(Z · X 스텝모터, 회전 28BYJ, 클램프 N20) | Arduino C++ |
-| `vision/` | OPC 점·규격 인식 | Python + OpenCV |
+| `vision/` | OPC 점·규격 인식 — **3차 `vision/v3/`** (k6 카메라: 빈 · 새 · 열림 · 크기 · 점 앞뒤 · ALIGN 각도, 정렬 순서, Pi 촬영) · 2차 `vision/*.py` | Python + OpenCV |
 | `main/` | Pi에서 도는 전체 순서 프로그램 | Python |
 | `tools/` | Pico 굽기 · 시리얼 창 · 촬영 스크립트 | Python · 셸 |
 | `docs/` | 3차 명령표(`protocol3.md`), 2차 핀 배치표(`pins.md`) · 명령표(`protocol.md`), 시험 기록(`testlog.md`), **사용 가이드(`AmpT_사용가이드.pdf`, 2차)** | — |
@@ -40,11 +40,16 @@ py -3 -m venv .venv
 
 ```bash
 # 시험
-.venv/bin/python -m pytest vision/tests main/tests           # 비전 (가짜 앰플 그림) · Pico 응답 대기
+.venv/bin/python -m pytest vision/v3                         # 3차 비전 (사진 7장 · 원본 77장이 있으면 전부 · 정렬 순서)
+.venv/bin/python -m pytest vision/tests main/tests           # 2차 비전 (가짜 앰플 그림) · Pico 응답 대기
 clang++ -std=c++17 firmware/test/test_break_detector.cpp -o /tmp/tb && /tmp/tb   # 파단 판정
 clang++ -std=c++17 -O1 firmware/test/sim_ampt3.cpp -o /tmp/sim_ampt3 && /tmp/sim_ampt3   # 3차 본 펌웨어를 가짜 기계로 (-v = 주고받는 줄 전부)
 
-# 비전
+# 비전 (3차)
+.venv/bin/python -m vision.v3.evaluate --scale 0.5           # 12/6 사진 77장 채점 (vision/shots3 필요)
+python3 -m vision.v3.shoot                                   # Pi: k6 카메라로 찍고 판정 한 줄
+
+# 비전 (2차)
 .venv/bin/python vision/live.py --list                       # 카메라 번호 찾기 (아이폰 연속성 카메라 포함)
 .venv/bin/python vision/live.py --camera 1 --prefix 5ml_000  # 미리보기, b/f로 역광/정면광 저장
 .venv/bin/python vision/detect.py vision/samples/ --bg vision/samples/bg_back_000_01.jpg --debug vision/samples/debug

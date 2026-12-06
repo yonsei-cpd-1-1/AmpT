@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AmpT 라이브</title>
+<link rel="icon" href="data:,">
+<link rel="preload" href="/static/fonts/Pretendard-SemiBold.subset.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/BarlowCondensed-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/css/theme.css">
+</head>
+<body>
+<main id="stage" aria-label="AmpT 라이브 화면">
+
+  <!-- 왼쪽: 기계 카메라 -->
+  <section id="cam" aria-label="기계 카메라">
+    <canvas id="video" width="504" height="1180"></canvas>
+    <svg id="hud" viewBox="0 0 420 984" aria-hidden="true"></svg>
+    <svg id="frame-marks" viewBox="0 0 420 984" aria-hidden="true">
+      <path d="M1 30V1H30M390 1H419V30M419 954V983H390M30 983H1V954"/>
+    </svg>
+    <p id="cam-caption">정렬 칸 카메라</p>
+    <p id="cam-off" hidden>카메라 화면이 들어오지 않습니다</p>
+  </section>
+
+  <!-- 두 번째 영상: 폰 카메라 (켰을 때만 — tools/live.sh cam2 on). 영상은 VDO.Ninja 보기 링크를 끼운다 -->
+  <section id="cam2" aria-label="폰 카메라" hidden>
+    <p id="cam2-wait">폰 영상을 기다리는 중</p>
+    <iframe title="폰 카메라 영상" allow="autoplay" allowtransparency="true" tabindex="-1"></iframe>
+    <svg class="marks" viewBox="0 0 912 513" aria-hidden="true">
+      <path d="M1 30V1H30M882 1H911V30M911 483V512H882M30 512H1V483"/>
+    </svg>
+    <p id="cam2-caption">기계 바깥 카메라</p>
+  </section>
+
+  <!-- 오른쪽 머리: 로고 + 연결 상태 -->
+  <header id="top">
+    <img id="logo" src="/static/logo.svg" alt="AmpT" width="149" height="26">
+    <span id="mode" hidden></span>
+    <ul id="links">
+      <li id="l-cam"><i></i><span>카메라</span><b>—</b></li>
+      <li id="l-look"><i></i><span>판정</span><b>—</b></li>
+      <li id="l-pico"><i></i><span>기계</span><b>—</b></li>
+    </ul>
+  </header>
+
+  <!-- 판정 -->
+  <section id="verdict" class="vision" aria-live="polite">
+    <p id="v-main"><span id="v-size"></span><span id="v-state">—</span></p>
+    <p id="v-line"></p>
+  </section>
+
+  <!-- 크기 판정 근거 -->
+  <section id="size" class="vision block">
+    <h2>크기 판정 근거</h2>
+    <div class="ev" id="ev-dia">
+      <span class="ev-name">몸통 지름</span>
+      <span class="ev-val"><b>—</b><small>mm</small></span>
+      <svg class="ev-bar" viewBox="0 0 440 74"></svg>
+    </div>
+    <div class="ev" id="ev-h">
+      <span class="ev-name">끝 높이</span>
+      <span class="ev-val"><b>—</b><small>mm</small></span>
+      <svg class="ev-bar" viewBox="0 0 440 74"></svg>
+    </div>
+    <div class="ev" id="ev-neck">
+      <span class="ev-name">목 높이</span>
+      <span class="ev-val"><b>—</b><small>mm</small></span>
+      <span class="ev-note">이 자리에서 꺾입니다</span>
+    </div>
+  </section>
+
+  <!-- 점 각도 -->
+  <section id="angle" class="vision block">
+    <h2>점 각도</h2>
+    <svg id="dial" viewBox="0 0 300 310" role="img" aria-label="위에서 본 앰플과 점의 위치"></svg>
+    <div id="angle-read">
+      <p id="a-deg"><b>—</b></p>
+      <p id="a-line"></p>
+    </div>
+  </section>
+
+  <!-- 기계 -->
+  <section id="machine" class="block">
+    <h2>기계</h2>
+    <ol id="steps">
+      <li data-job="RAIL">이송</li>
+      <li data-job="ALIGN">정렬</li>
+      <li data-job="BREAK">파단</li>
+    </ol>
+    <p id="m-state">—</p>
+    <dl id="axes">
+      <div data-ax="x"><dt>푸셔</dt><dd class="bar"><i></i></dd><dd class="num"><b>—</b><small>mm</small></dd></div>
+      <div data-ax="cl"><dt>클램프 벌림</dt><dd class="bar"><i></i></dd><dd class="num"><b>—</b><small>mm</small></dd></div>
+      <div data-ax="z"><dt>Z 높이</dt><dd class="bar"><i></i></dd><dd class="num"><b>—</b><small>mm</small></dd></div>
+      <div data-ax="rot"><dt>퍽 회전</dt><dd class="bar none"></dd><dd class="num"><b>—</b><small>°</small></dd></div>
+    </dl>
+  </section>
+
+  <!-- 진행 -->
+  <section id="run" class="block">
+    <h2>진행</h2>
+    <p id="r-count"><b>—</b><span></span></p>
+    <ol id="r-slots"></ol>
+    <dl id="r-times">
+      <div><dt>전체</dt><dd id="r-total"><b>—</b><small>초</small></dd></div>
+      <div><dt>한 개당</dt><dd id="r-lap"><b>—</b><small>초</small></dd></div>
+    </dl>
+  </section>
+
+  <pre id="debug" hidden></pre>
+  <p id="net-off" hidden>서버와 연결이 끊겼습니다. 다시 붙는 중…</p>
+</main>
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

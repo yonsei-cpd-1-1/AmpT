@@ -1,0 +1,358 @@
+/* AmpT 라이브 화면 — 색 · 글꼴은 최종 발표 덱 (build/theme.py)과 같다.
+   1920 × 1080 무대를 창 크기에 맞춰 통째로 줄인다 (--k). 세로 화면은 720 × 1440 세로 판 (맨 아래 body.portrait). */
+
+@font-face { font-family: "Pretendard"; font-weight: 500; font-display: swap;
+  src: local("Pretendard Medium"), local("Pretendard-Medium"), url("../fonts/Pretendard-Medium.subset.woff2") format("woff2"); }
+@font-face { font-family: "Pretendard"; font-weight: 600; font-display: swap;
+  src: local("Pretendard SemiBold"), local("Pretendard-SemiBold"), url("../fonts/Pretendard-SemiBold.subset.woff2") format("woff2"); }
+@font-face { font-family: "Pretendard"; font-weight: 800; font-display: swap;
+  src: local("Pretendard ExtraBold"), local("Pretendard-ExtraBold"), url("../fonts/Pretendard-ExtraBold.subset.woff2") format("woff2"); }
+/* 숫자 · HUD 라벨용 콘덴스드. 라틴만 있어 한글은 Pretendard로 넘어간다 */
+@font-face { font-family: "Barlow Condensed"; font-weight: 500; font-display: swap;
+  src: url("../fonts/BarlowCondensed-500.woff2") format("woff2"); }
+@font-face { font-family: "Barlow Condensed"; font-weight: 600; font-display: swap;
+  src: url("../fonts/BarlowCondensed-600.woff2") format("woff2"); }
+
+:root {
+  --bg: #0B1618;        /* 덱 배경 */
+  --well: #060E10;      /* 카메라 뒤 */
+  --rule: #2A3E41;      /* 구획 선 */
+  --track: #1A2B2E;     /* 막대 바탕 */
+  --white: #FFFFFF;
+  --body: #C9D4D4;
+  --sub: #9DAFB0;
+  --dim: #6D8183;
+  --acc: #27D9C6;       /* 정렬됨 · 완료 · 지금 하는 일 */
+  --acc-hi: #8CF2E6;
+  --ink: #072A28;       /* 청록 위 글자 */
+  --warn: #FFB547;      /* 돌려야 함 · 시뮬레이션 표시 */
+  --warn-hi: #FFD596;
+  --bad: #FF6B5E;       /* 끊김 · 실패 */
+  --kr: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --num: "Barlow Condensed", "Pretendard", "Apple SD Gothic Neo", sans-serif;
+  --ease: cubic-bezier(.22, .8, .24, 1);
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); }
+body { color: var(--body); font: 500 24px/1.3 var(--kr); -webkit-font-smoothing: antialiased; }
+h2, p, ol, ul, dl, dd, dt { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+b { font-weight: 600; }
+small { font-size: inherit; }
+
+#stage {
+  position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px;
+  transform: translate(-50%, -50%) scale(var(--k, 1));
+  padding: 48px; display: grid;
+  grid-template-columns: 420px 780px 624px; column-gap: 0;
+  grid-template-rows: 48px 250px 318px 284px; row-gap: 28px;
+  grid-template-areas: "cam top top" "cam verdict verdict" "cam size angle" "cam machine run";
+  background: radial-gradient(900px 760px at 13% 52%, rgba(39, 217, 198, .075), transparent 70%);
+}
+#top, #verdict, #size, #machine { margin-left: 64px; }
+#angle, #run { margin-left: 56px; }
+
+/* ---------- 카메라 ---------- */
+#cam { grid-area: cam; position: relative; background: var(--well); border-radius: 4px; overflow: hidden; }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+#hud, #frame-marks { position: absolute; inset: 0; width: 100%; height: 100%; }
+#frame-marks path { fill: none; stroke: var(--acc); stroke-width: 2; }
+#cam::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 110px; pointer-events: none;
+  background: linear-gradient(to top, rgba(6, 14, 16, .86), rgba(6, 14, 16, 0)); }
+#cam-caption { position: absolute; left: 22px; bottom: 16px; z-index: 1; font-size: 19px; color: var(--body); }
+#frame-marks { z-index: 1; }
+#cam-off { position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+  padding: 0 40px; font-size: 26px; color: var(--warn-hi); background: rgba(6, 14, 16, .78); }
+#cam-off[hidden] { display: none; }
+
+#hud { transition: opacity .14s linear; }
+#hud.soft { opacity: .34; }
+#hud .out { fill: rgba(39, 217, 198, .05); stroke: var(--acc-hi); stroke-width: 1.6; stroke-linejoin: round;
+  filter: drop-shadow(0 0 5px rgba(39, 217, 198, .6)); }
+#hud .axis { stroke: rgba(140, 242, 230, .5); stroke-width: 1; stroke-dasharray: 3 7; }
+#hud .base { stroke: rgba(201, 212, 212, .45); stroke-width: 1; stroke-dasharray: 2 5; }
+#hud .lead { fill: none; stroke: var(--body); stroke-width: 1.25; }
+#hud .dim { fill: none; stroke: var(--white); stroke-width: 1.5; }
+#hud text { font: 600 19px var(--kr); fill: var(--white); paint-order: stroke; stroke: rgba(5, 14, 16, .88);
+  stroke-width: 5px; stroke-linejoin: round; }
+#hud text .n { font: 600 25px var(--num); letter-spacing: .01em; }
+#hud text .u { font: 500 19px var(--num); fill: var(--body); }
+#hud .dot { fill: none; stroke-width: 2.2; stroke: var(--warn); }
+#hud .dot.ok { stroke: var(--acc); }
+#hud .dot.back { stroke-dasharray: 4 4; }
+#hud .dbg { fill: none; stroke: rgba(255, 255, 255, .5); stroke-width: 1; }
+#hud text.dbg-t { font: 500 13px var(--num); fill: var(--warn-hi); stroke-width: 3px; }
+
+/* ---------- 머리 ---------- */
+#top { grid-area: top; display: flex; align-items: center; gap: 22px; }
+#logo { height: 26px; width: auto; opacity: .96; }
+#mode { font-size: 20px; font-weight: 600; color: var(--warn-hi); border: 1.5px solid var(--warn);
+  border-radius: 999px; padding: 3px 14px 4px; }
+#links { margin-left: auto; display: flex; gap: 34px; font-size: 21px; color: var(--sub); }
+#links li { display: flex; align-items: baseline; gap: 9px; white-space: nowrap; }
+#links i { width: 9px; height: 9px; border-radius: 50%; align-self: center; border: 1.5px solid var(--dim); }
+#links b { font: 600 24px var(--num); color: var(--body); font-variant-numeric: tabular-nums; }
+#links li.ok i { background: var(--acc); border-color: var(--acc); }
+#links li.warn i { background: var(--warn); border-color: var(--warn); }
+#links li.bad i { background: var(--bad); border-color: var(--bad); }
+#links li.bad b, #links li.warn b { color: var(--warn-hi); }
+
+/* ---------- 판정 ---------- */
+#verdict { grid-area: verdict; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 6px; }
+#v-main { display: flex; align-items: baseline; gap: 34px; color: var(--white); white-space: nowrap; }
+#v-size { font: 600 214px/0.82 var(--num); letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+#v-size small { font: 500 96px/1 var(--num); margin-left: 12px; color: var(--body); letter-spacing: 0; }
+#v-size:empty { display: none; }
+#v-state { font: 800 68px/1 var(--kr); letter-spacing: -.01em; }
+#verdict.none #v-state { font-size: 104px; line-height: 1.5; color: var(--sub); }
+#verdict.warn #v-state { color: var(--warn-hi); }
+#verdict.wait #v-state { color: var(--dim); }
+#v-line { margin-top: 22px; font-size: 32px; line-height: 1.25; color: var(--body); white-space: nowrap; min-height: 40px; }
+#v-line b { font: 600 38px var(--num); color: var(--white); font-variant-numeric: tabular-nums; }
+
+/* ---------- 구획 ---------- */
+.block { border-top: 1px solid var(--rule); padding-top: 18px; position: relative; }
+.block h2 { font: 600 21px/1 var(--kr); color: var(--sub); letter-spacing: .01em; }
+
+/* ---------- 크기 판정 근거 ---------- */
+#size { grid-area: size; }
+.ev { display: grid; grid-template-columns: 132px 152px 1fr; align-items: center; height: 92px; }
+.ev + .ev { border-top: 1px solid rgba(42, 62, 65, .55); }
+#ev-dia { margin-top: 6px; }
+.ev-name { font-size: 25px; color: var(--body); }
+.ev-val b { font: 600 60px/1 var(--num); color: var(--white); font-variant-numeric: tabular-nums; }
+.ev-val b.none, #axes .num b.none, #r-times dd b.none { color: var(--dim); }
+.ev-val small { font: 500 26px var(--num); color: var(--sub); margin-left: 7px; }
+.ev-note { font-size: 22px; color: var(--dim); }
+.ev-bar { width: 100%; height: 74px; overflow: visible; }
+.ev-bar .band { fill: var(--track); }
+.ev-bar .band.cand { fill: #24454A; }
+.ev-bar .band.on { fill: var(--acc); }
+.ev-bar text { font: 500 20px var(--num); fill: var(--dim); text-anchor: middle; }
+.ev-bar text.cand { fill: var(--sub); }
+.ev-bar text.on { fill: var(--white); font-weight: 600; }
+.ev-bar .mark { stroke: var(--white); stroke-width: 3.5; stroke-linecap: round; transition: transform .28s var(--ease); }
+.ev-bar .mark-ring { stroke: var(--bg); stroke-width: 8; stroke-linecap: round; transition: transform .28s var(--ease); }
+
+/* ---------- 점 각도 ---------- */
+#angle { grid-area: angle; display: grid; grid-template-columns: 264px 1fr; grid-template-rows: auto 1fr; column-gap: 14px; }
+#angle h2 { grid-column: 1 / -1; }
+#dial { width: 264px; height: 273px; margin-top: 4px; overflow: visible; }
+#dial .glass { fill: rgba(255, 181, 71, .07); stroke: #40595D; stroke-width: 2; }
+#dial .wedge { fill: rgba(39, 217, 198, .16); }
+#dial .wedge-rim { fill: none; stroke: var(--acc); stroke-width: 5; stroke-linecap: round; }
+#dial .tick { stroke: #40595D; stroke-width: 2; }
+#dial .turn { fill: none; stroke: var(--body); stroke-width: 3; stroke-linecap: round; }
+#dial .turn-head { fill: var(--body); }
+#dial .pt { stroke: var(--bg); stroke-width: 3; fill: var(--warn); transition: cx .3s var(--ease), cy .3s var(--ease); }
+#dial .pt.ok { fill: var(--acc); }
+#dial .pt.back { fill: none; stroke: var(--warn); stroke-width: 2.5; stroke-dasharray: 4 4; }
+#dial text { font: 500 19px var(--kr); fill: var(--dim); text-anchor: middle; }
+#dial .lens { fill: none; stroke: var(--dim); stroke-width: 2; stroke-linejoin: round; }
+#angle-read { align-self: center; padding-bottom: 26px; }
+#a-deg b { font: 600 112px/0.9 var(--num); color: var(--white); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#a-deg b.word { font: 800 60px/1.2 var(--kr); }
+#a-deg b.none { font-size: 64px; color: var(--dim); }
+#a-line { margin-top: 12px; font-size: 26px; line-height: 1.3; color: var(--body); }
+#a-line.ok { color: var(--acc-hi); }
+#a-line.warn { color: var(--warn-hi); }
+
+/* ---------- 기계 ---------- */
+#machine { grid-area: machine; }
+#steps { position: absolute; left: 96px; top: 9px; display: flex; align-items: center; }
+#steps li { font: 600 21px/1 var(--kr); color: var(--dim); border: 1.5px solid var(--rule); border-radius: 999px;
+  padding: 7px 18px 8px; transition: background .16s linear, color .16s linear, border-color .16s linear; }
+#steps li + li { margin-left: 26px; position: relative; }
+#steps li + li::before { content: ""; position: absolute; right: 100%; top: 50%; width: 26px; margin-right: 1.5px;
+  border-top: 1.5px solid var(--rule); }
+#steps li.on { background: var(--acc); border-color: var(--acc); color: var(--ink); }
+#m-state { position: absolute; right: 0; top: 16px; font-size: 22px; color: var(--sub); }
+#m-state.warn { color: var(--warn-hi); }
+#axes { margin-top: 30px; }
+#axes > div { display: grid; grid-template-columns: 138px 1fr 132px; align-items: center; height: 52px; }
+#axes dt { font-size: 23px; color: var(--body); }
+#axes .bar { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+#axes .bar.none { background: none; }
+#axes .bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: var(--acc-hi);
+  transition: width .24s linear; }
+#axes .num { text-align: right; white-space: nowrap; }
+#axes .num b { font: 600 40px/1 var(--num); color: var(--white); font-variant-numeric: tabular-nums; }
+#axes .num small { font: 500 22px var(--num); color: var(--sub); margin-left: 6px; }
+#machine.off #axes, #machine.off #steps { opacity: .42; }
+
+/* ---------- 진행 ---------- */
+#run { grid-area: run; display: grid; grid-template-columns: 264px 1fr; grid-template-rows: auto auto 1fr; column-gap: 14px; }
+#run h2 { grid-column: 1 / -1; }
+#r-count { grid-row: 2 / 4; align-self: center; white-space: nowrap; color: var(--white); padding-top: 4px; }
+#r-count b { font: 600 176px/0.86 var(--num); font-variant-numeric: tabular-nums; }
+#r-count span { font: 500 64px/1 var(--num); color: var(--sub); margin-left: 14px; }
+#r-count b.none { font-size: 84px; color: var(--dim); }
+#r-count b.none + span { font-size: 44px; color: var(--dim); }
+#r-slots { display: flex; gap: 10px; margin-top: 30px; }
+#r-slots li { width: 26px; height: 56px; border-radius: 9px 9px 5px 5px; border: 1.5px solid var(--rule); position: relative;
+  transition: background .2s linear, border-color .2s linear; }
+#r-slots li.done { background: var(--acc); border-color: var(--acc); }
+#r-slots li.fail { background: none; border-color: var(--bad); }
+#r-slots li.fail::after { content: "×"; position: absolute; inset: 0; display: grid; place-items: center;
+  font: 600 26px var(--num); color: var(--bad); }
+#r-slots li.pop { animation: pop .5s var(--ease); }
+@keyframes pop { 0% { transform: scale(1.45); box-shadow: 0 0 22px rgba(39, 217, 198, .8); } 100% { transform: none; box-shadow: none; } }
+#r-times { display: flex; gap: 44px; margin-top: 26px; }
+#r-times dt { font-size: 21px; color: var(--sub); }
+#r-times dd b { font: 600 56px/1.05 var(--num); color: var(--white); font-variant-numeric: tabular-nums; }
+#r-times dd small { font: 500 23px var(--kr); color: var(--sub); margin-left: 6px; }
+
+/* ---------- 보기 단계 · 알림 · 디버그 ---------- */
+body.lv2 .vision { visibility: hidden; }
+body.lv2 #hud .lab { display: none; }
+#net-off { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); font-size: 21px; color: var(--ink);
+  background: var(--warn); border-radius: 999px; padding: 4px 18px 5px; }
+#net-off[hidden] { display: none; }
+#debug { position: absolute; right: 48px; top: 104px; margin: 0; padding: 12px 16px; max-width: 760px;
+  font: 500 17px/1.35 var(--num); color: var(--warn-hi); background: rgba(6, 14, 16, .9); border: 1px solid var(--rule);
+  white-space: pre-wrap; z-index: 5; }
+#debug[hidden] { display: none; }
+
+/* ---------- 두 번째 영상 (폰 카메라)을 켰을 때 — body.two. 가운데에 폰 영상, 오른쪽에 점 각도 · 진행.
+   크기 근거 막대와 축 막대는 뺀다 (지름 · 끝 · 목은 카메라 위 라벨에 있다). 끄면 위의 원래 배치로 돌아간다. ---------- */
+#cam2 { grid-area: cam2; position: relative; background: var(--well); border-radius: 4px; overflow: hidden; }
+#cam2[hidden] { display: none; }
+#cam2 iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; }
+#cam2 .marks { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+#cam2 .marks path { fill: none; stroke: var(--acc); stroke-width: 2; }
+#cam2-wait { position: absolute; inset: 0; display: grid; place-items: center; font-size: 24px; color: var(--dim); }
+#cam2-caption { position: absolute; left: 22px; bottom: 16px; z-index: 1; font-size: 19px; color: var(--white);
+  text-shadow: 0 1px 6px rgba(5, 14, 16, .9), 0 0 2px rgba(5, 14, 16, .9); }
+
+body.two:not(.portrait) #stage {
+  grid-template-columns: 420px 968px 436px;
+  grid-template-rows: 48px 513px 260px 79px;
+  grid-template-areas: "cam top top" "cam cam2 angle" "cam verdict run" "cam machine run";
+}
+body.two #size, body.two #axes { display: none; }
+body.two:not(.portrait) #top, body.two:not(.portrait) #cam2, body.two:not(.portrait) #verdict,
+body.two:not(.portrait) #machine { margin-left: 56px; }
+body.two:not(.portrait) #angle, body.two:not(.portrait) #run { margin-left: 48px; }
+body.two:not(.portrait) #verdict { padding-bottom: 0; }
+body.two:not(.portrait) #v-main { gap: 28px; }
+body.two:not(.portrait) #v-size { font-size: 172px; }
+body.two:not(.portrait) #v-size small { font-size: 80px; }
+body.two:not(.portrait) #v-state { font-size: 60px; }
+body.two:not(.portrait) #verdict.none #v-state { font-size: 88px; line-height: 1.3; }
+body.two:not(.portrait) #v-line { margin-top: 16px; font-size: 29px; white-space: normal; word-break: keep-all; min-height: 0; }
+body.two:not(.portrait) #v-line b { font-size: 34px; }
+body.two:not(.portrait) #angle { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; }
+body.two:not(.portrait) #dial { justify-self: center; margin-top: 10px; }
+body.two:not(.portrait) #angle-read { align-self: start; padding: 6px 0 0; }
+body.two:not(.portrait) #a-deg b { font-size: 100px; }
+body.two:not(.portrait) #a-deg b.word { font-size: 56px; }
+body.two:not(.portrait) #a-deg b.none { font-size: 56px; }
+body.two:not(.portrait) #a-line { margin-top: 8px; font-size: 25px; word-break: keep-all; }
+body.two:not(.portrait) #run { grid-template-columns: 150px 1fr; }
+body.two:not(.portrait) #r-count b { font-size: 132px; }
+body.two:not(.portrait) #r-count span { font-size: 48px; margin-left: 8px; }
+body.two:not(.portrait) #r-count b.none { font-size: 72px; }
+body.two:not(.portrait) #r-count b.none + span { font-size: 40px; }
+body.two:not(.portrait) #r-slots { gap: 9px; margin-top: 34px; }
+body.two:not(.portrait) #r-slots li { width: 24px; height: 52px; }
+body.two:not(.portrait) #r-times { gap: 18px; margin-top: 30px; }
+body.two:not(.portrait) #r-times dd b { font-size: 40px; }
+body.two:not(.portrait) #r-times dd small { font-size: 20px; margin-left: 4px; }
+
+/* ---------- 세로 판 (폰 · 세운 태블릿) — 720 × 1440. 왼쪽 카메라, 오른쪽 판정 · 점 각도 · 진행, 아래 크기 근거 · 기계.
+   가로 판보다 세로 판이 크게 보일 때만 (app.js fit) body.portrait. 위의 가로 판 규칙은 그대로 둔다. ---------- */
+body.portrait #stage {
+  width: 720px; height: 1440px; padding: 24px;
+  grid-template-columns: 336px 336px;
+  grid-template-rows: 44px 250px 330px 171px 262px 1fr; row-gap: 18px;
+  grid-template-areas: "top top" "cam verdict" "cam angle" "cam run" "size size" "machine machine";
+  background: radial-gradient(520px 700px at 24% 34%, rgba(39, 217, 198, .08), transparent 70%);
+}
+body.portrait #top, body.portrait #size, body.portrait #machine { margin-left: 0; }
+body.portrait #verdict, body.portrait #angle, body.portrait #run { margin-left: 24px; }
+
+body.portrait #cam-caption { left: 14px; bottom: 10px; font-size: 16px; }
+body.portrait #cam::after { height: 80px; }
+body.portrait #frame-marks path { stroke-width: 2.6; }
+body.portrait #hud text { font-size: 23px; stroke-width: 6px; }
+body.portrait #hud text .n { font-size: 30px; }
+body.portrait #hud text .u { font-size: 22px; }
+body.portrait #cam-off { font-size: 30px; padding: 0 28px; }
+
+body.portrait #top { gap: 14px; }
+body.portrait #logo { height: 22px; }
+body.portrait #mode { font-size: 16px; padding: 2px 10px 3px; }
+body.portrait #links { gap: 16px; font-size: 16px; }
+body.portrait #links li { gap: 6px; }
+body.portrait #links i { width: 8px; height: 8px; }
+body.portrait #links b { font-size: 20px; }
+
+body.portrait #verdict { padding-bottom: 2px; }
+body.portrait #v-main { flex-wrap: wrap; column-gap: 18px; row-gap: 6px; white-space: normal; }
+body.portrait #v-size { font-size: 124px; }
+body.portrait #v-size small { font-size: 56px; margin-left: 8px; }
+body.portrait #v-state { font-size: 46px; }
+body.portrait #verdict.none #v-state { font-size: 76px; line-height: 1.2; }
+body.portrait #v-line { margin-top: 12px; font-size: 21px; line-height: 1.32; white-space: normal; word-break: keep-all; min-height: 0; }
+body.portrait #v-line b { font-size: 26px; }
+
+body.portrait .block { padding-top: 14px; }
+body.portrait .block h2 { font-size: 19px; }
+
+body.portrait #angle { grid-template-columns: 1fr; grid-template-rows: auto auto 1fr; }
+body.portrait #dial { width: 180px; height: 186px; margin: 8px 0 0 66px; }
+body.portrait #dial text { font-size: 24px; }
+body.portrait #angle-read { align-self: start; padding: 4px 0 0; }
+body.portrait #a-deg b { font-size: 64px; }
+body.portrait #a-deg b.word { font-size: 40px; }
+body.portrait #a-deg b.none { font-size: 44px; }
+body.portrait #a-line { margin-top: 4px; font-size: 20px; word-break: keep-all; }
+
+body.portrait #run { grid-template-columns: 128px 1fr; grid-template-rows: auto auto 1fr; column-gap: 8px; }
+body.portrait #r-count b { font-size: 96px; }
+body.portrait #r-count span { font-size: 36px; margin-left: 6px; }
+body.portrait #r-count b.none { font-size: 56px; }
+body.portrait #r-count b.none + span { font-size: 30px; }
+body.portrait #r-slots { gap: 7px; margin-top: 14px; }
+body.portrait #r-slots li { width: 20px; height: 40px; border-radius: 7px 7px 4px 4px; }
+body.portrait #r-slots li.fail::after { font-size: 20px; }
+body.portrait #r-times { gap: 22px; margin-top: 12px; }
+body.portrait #r-times dt { font-size: 16px; }
+body.portrait #r-times dd b { font-size: 36px; }
+body.portrait #r-times dd small { font-size: 16px; margin-left: 4px; }
+
+body.portrait .ev { grid-template-columns: 128px 136px 1fr; height: 72px; }
+body.portrait #ev-dia { margin-top: 4px; }
+body.portrait .ev-name { font-size: 22px; }
+body.portrait .ev-val b { font-size: 48px; }
+body.portrait .ev-val small { font-size: 22px; margin-left: 5px; }
+body.portrait .ev-note { font-size: 19px; }
+body.portrait .ev-bar { height: 66px; }
+
+body.portrait #steps { left: 64px; top: 8px; }
+body.portrait #steps li { font-size: 18px; padding: 6px 14px 7px; }
+body.portrait #steps li + li { margin-left: 18px; }
+body.portrait #steps li + li::before { width: 18px; }
+body.portrait #m-state { top: 14px; font-size: 18px; }
+body.portrait #axes { margin-top: 26px; }
+body.portrait #axes > div { grid-template-columns: 128px 1fr 118px; height: 44px; }
+body.portrait #axes dt { font-size: 21px; }
+body.portrait #axes .num b { font-size: 34px; }
+body.portrait #axes .num small { font-size: 19px; }
+
+body.portrait #net-off { font-size: 18px; }
+body.portrait #debug { left: 24px; right: 24px; top: auto; bottom: 24px; max-width: none; font-size: 14px; }
+
+/* 세로 판 + 폰 영상: 위에 폰 영상 (가로 16:9), 그 아래는 세로 판과 같고 크기 근거 · 축 막대만 뺀다 */
+body.two.portrait #stage {
+  grid-template-rows: 44px 378px 250px 330px 171px 1fr;
+  grid-template-areas: "top top" "cam2 cam2" "cam verdict" "cam angle" "cam run" "machine machine";
+}
+body.two.portrait #cam2-caption { left: 14px; bottom: 10px; font-size: 16px; }
+body.two.portrait #cam2-wait { font-size: 20px; }
+body.two.portrait #cam2 .marks path { stroke-width: 2.6; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

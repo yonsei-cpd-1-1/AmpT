@@ -1,0 +1,14 @@
+# AmpT 라이브 화면 — Pi 사용자 서비스. 설치: 맥에서 tools/live.sh install
+# (전원을 켜면 로그인 없이 뜨게 하려면 한 번: sudo loginctl enable-linger ampt)
+[Unit]
+Description=AmpT live view (camera + vision values)
+
+[Service]
+WorkingDirectory=%h/AmpT
+ExecStart=/usr/bin/python3 -u -m live --pico /dev/serial0
+Restart=always
+RestartSec=2
+Nice=5
+
+[Install]
+WantedBy=default.target

@@ -2,3 +2,4 @@ opencv-python>=4.8,<5
 numpy
 pyserial
 pytest
+aiohttp>=3.8        # live/ (라이브 화면 서버). Pi에서는 apt python3-aiohttp

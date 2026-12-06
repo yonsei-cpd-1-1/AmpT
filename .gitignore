@@ -240,3 +240,10 @@ logs/fake/
 
 # tools/pico board로 저장한 보드 종류 (컴퓨터마다 다를 수 있음)
 .ampt_board
+
+# 3차 카메라 원본 사진 (4608x2592, 약 260 MB) — 커밋 안 함, Pi ~/shots3에도 있음
+vision/shots3/
+
+# 라이브 화면 녹화 (live/tape.py) · 기계에서 받아 온 사진
+tapes/
+vision/shots_k6/
