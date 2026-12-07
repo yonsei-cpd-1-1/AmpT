@@ -116,7 +116,9 @@ def _glass(img: np.ndarray, ppm: float):
     small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
     bg = _background(small)
     gains = np.clip(C.BG_REF / bg, 0.33, 3.0)
+    raw_small = small
     small = _apply(small, gains)
+    yellow = cv2.cvtColor(cv2.GaussianBlur(raw_small, (3, 3), 0), cv2.COLOR_BGR2LAB)[..., 2].astype(np.int16) - 128
     s = cv2.cvtColor(cv2.GaussianBlur(small, (3, 3), 0), cv2.COLOR_BGR2HSV)[..., 1]
     m = (s > C.GLASS_S_MIN).astype(np.uint8)
     h, w = m.shape
@@ -124,16 +126,56 @@ def _glass(img: np.ndarray, ppm: float):
     m[:, int(C.SEARCH_X[1] * w):] = 0
     m[int((C.BASE_MM + 1.0) * C.SEG_PX_PER_MM):, :] = 0
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    z0, z1 = _stand_rows(m.shape[0])
+    # 퍽 바로 위 (몸통 · 가운데를 재는 줄)는 노란기가 없는 px를 뺀다 — 어두운 데크 · 옷은 채도(HSV)가 잡음처럼 튀지만
+    # 노란기(Lab b*, 밝기 맞춤 전)는 0 근처다. 밝기 맞춤 배율은 배경에 따라 0.8~2배로 바뀌어 밝기 기준은 못 쓴다 (12/8)
+    m[z0:z1] &= (yellow[z0:z1] >= C.STAND_B_MIN).astype(np.uint8)
+    band = _stand_band(m)
+    if band is None:
+        return None, bg
+    m[:, : band[0]] = 0                                  # 띠 밖 (뒤 배경의 색 물건)은 잇기 전에 지운다
+    m[:, band[1]:] = 0
     kh = int(C.BAND_BRIDGE_MM * C.SEG_PX_PER_MM) | 1
     closed = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((kh, 5), np.uint8))
     n, lab, st, _ = cv2.connectedComponentsWithStats(closed)
     if n < 2:
         return None, bg
-    i = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
-    if st[i, cv2.CC_STAT_AREA] / C.SEG_PX_PER_MM**2 < C.MIN_GLASS_MM2:
+    foot = np.bincount(lab[z0:z1].ravel(), minlength=n)[1:]  # 덩어리마다 퍽 바로 위에 있는 px
+    i = 1 + int(np.argmax(foot))
+    if foot[i - 1] == 0 or st[i, cv2.CC_STAT_AREA] / C.SEG_PX_PER_MM**2 < C.MIN_GLASS_MM2:
         return None, bg
     comp = lab == i
     return (comp, (m > 0) & comp, f, gains), bg
+
+
+def _stand_rows(h: int) -> tuple[int, int]:
+    """줄인 사진에서 '퍽 바로 위' 줄 범위 (기준선 위 STAND_MM ~ 기준선 아래 1 mm)."""
+    return max(int((C.BASE_MM - C.STAND_MM) * C.SEG_PX_PER_MM), 0), min(int((C.BASE_MM + 1.0) * C.SEG_PX_PER_MM), h)
+
+
+def _stand_band(m: np.ndarray) -> tuple[int, int] | None:
+    """퍽 바로 위 줄에서 유리 px가 가장 많은 세로 띠 (x0, x1, 양옆 여유 포함) — 앰플 몸통. 없으면 None.
+    12/8 기계: 배경 시트 없이 뒤에서 사람이 움직이면 그 조각들이 세로로 이어져 앰플보다 큰 덩어리가 됐다 →
+    가장 큰 덩어리 대신 '퍽 위에 선 것'을 먼저 고른다."""
+    z0, z1 = _stand_rows(m.shape[0])
+    col = m[z0:z1].sum(axis=0).astype(np.int64)
+    on = col > 0
+    if not on.any():
+        return None
+    gap = max(int(0.5 * C.SEG_PX_PER_MM), 1)             # 0.5 mm까지 빈 열은 같은 띠
+    runs, start, last = [], None, None
+    for x in np.flatnonzero(on):
+        if start is None or x - last > gap:
+            if start is not None:
+                runs.append((start, last + 1))
+            start = x
+        last = x
+    runs.append((start, last + 1))
+    wmax = C.GLASS_W_MAX_MM * C.SEG_PX_PER_MM
+    runs = [r for r in runs if r[1] - r[0] <= wmax] or runs
+    x0, x1 = max(runs, key=lambda r: int(col[r[0]:r[1]].sum()))
+    pad = int(round(C.BAND_PAD_MM * C.SEG_PX_PER_MM))
+    return max(x0 - pad, 0), min(x1 + pad, m.shape[1])
 
 
 def _width_profile(comp: np.ndarray, raw: np.ndarray) -> np.ndarray:

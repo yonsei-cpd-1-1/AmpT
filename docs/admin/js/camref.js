@@ -33,7 +33,9 @@ export function dirFromJog(d, dcx) {
 export const offFromRef = (cx, ref, dir) => (cx == null || ref == null || !dir ? null : dir * (cx - ref));
 
 // 연습 모드 카메라: 가짜 Pico의 레일 자리로 앰플을 그린다 (요람 0 · 2 · 4 · 6, 조금씩 어긋나게)
-const SIM = { dir: -1, center: 37.7, cradles: { 0: 1.4, 2: -2.2, 4: 3.1, 6: -0.6 } };
+// frameBack · unknown = 시나리오가 'Pi 서비스가 다시 뜸 (사진 번호 처음부터)' · '크기 모름'을 흉내 낼 때 (scenario-camref.mjs)
+const SIM = { dir: -1, center: 37.7, cradles: { 0: 1.4, 2: -2.2, 4: 3.1, 6: -0.6 }, frameBack: 0, unknown: false };
+globalThis.__amptCamrefSim = SIM;
 function simLook(fp) {
   const b = fp.ax.rail.pos, LAP = 448;
   let best = null;
@@ -41,16 +43,17 @@ function simLook(fp) {
     const e = ((b - 56 * (Number(n) + 3) + off + LAP / 2) % LAP + LAP) % LAP - LAP / 2;   // n번 요람이 회전 자리를 지나간 양
     if (!best || Math.abs(e) < Math.abs(best.e)) best = { n: Number(n), e };
   }
-  const moving = fp.ax.rail.moving, frame = Math.floor(performance.now() / 50);
+  const moving = fp.ax.rail.moving, frame = Math.floor(performance.now() / 50) - SIM.frameBack;
   if (!best || Math.abs(best.e) > 24) return { state: 'empty', cx_mm: null, edge: false, moving, stable: !moving, frame, img: [1296, 2304], ppm: 17.2, size: null };
   const cx = SIM.center + SIM.dir * best.e;
-  return { state: 'new', size: '1ml', height_mm: 53.7, cx_mm: Number(cx.toFixed(2)), edge: Math.abs(best.e) > 21, moving, stable: !moving,
+  return { state: SIM.unknown ? 'unknown' : 'new', size: SIM.unknown ? null : '1ml', height_mm: 53.7, cx_mm: Number(cx.toFixed(2)), edge: Math.abs(best.e) > 21, moving, stable: !moving,
     frame, img: [1296, 2304], ppm: 17.2, base_y: 126.6 * 17.2, outline: [] };
 }
 
 export function camrefCtl({ send, store }) {
   let st = null, alive = false, tState = 0, tFrame = 0, imgUrl = '', look = null, err = '', lastOk = 0;
   let settleAt = 0, seqMark = null, jog = null;   // jog = { d, cx } — 방향을 잡으려고 움직이기 전 자리
+  let lastFrame = null;                            // Pi 서비스가 다시 뜨면 사진 번호가 0부터 — 거꾸로 가면 표시를 다시 (12/8)
   const W = 1296 / 17.2, H = 2304 / 17.2;           // 세운 사진 크기 (mm) — 판정이 오면 그 값으로
 
   // ── 그림 ──
@@ -126,7 +129,7 @@ export function camrefCtl({ send, store }) {
     else if (lk.state === 'empty') lookTxt = '회전 자리에 앰플이 안 보입니다 — 앰플을 꽂은 요람을 회전 자리로 보냅니다';
     else {
       const tip = TIP[lk.size];
-      lookTxt = `${lk.state === 'new' ? '새 앰플' : lk.state === 'opened' ? '열린 앰플' : '판정 못 함'}${lk.size ? ` ${SIZE_KO[lk.size] ?? lk.size}` : ''}` +
+      lookTxt = `${lk.state === 'new' ? '새 앰플' : lk.state === 'opened' ? '열린 앰플' : lk.cx_mm != null ? '크기 모름 (위치는 찾음)' : '판정 못 함'}${lk.size ? ` ${SIZE_KO[lk.size] ?? lk.size}` : ''}` +
         (lk.height_mm != null ? ` · 끝 높이 ${trim(lk.height_mm, 1)} mm${tip && lk.state === 'new' ? ` (표 ${tip})` : ''}` : '') + (lk.moving ? ' · 움직이는 중' : '');
       if (tip && lk.state === 'new' && lk.height_mm != null && Math.abs(lk.height_mm - tip) > 2) w8 = `끝 높이가 표와 ${trim(Math.abs(lk.height_mm - tip), 1)} mm 다릅니다. 카메라가 위아래로 기울었을 수 있습니다 — 크기 판정이 틀리면 Pi의 기준선 높이 (vision BASE_MM)를 다시 맞춥니다.`;
       if (lk.edge) w8 = '앰플이 사진에서 찾는 범위 끝에 걸렸습니다. 레일을 움직여 가운데 쪽으로 옮기거나, 카메라가 많이 돌아갔는지 봅니다.';
@@ -136,7 +139,8 @@ export function camrefCtl({ send, store }) {
     setText(warn, w8);
     const busy = !!document.querySelector('.now[data-busy]');
     for (const b of [...jogBtns, cellBack, cellFwd, bRest]) b.disabled = busy || pico.link !== 'on';
-    bSet.disabled = busy || pico.link !== 'on' || !fresh || fresh.cx_mm == null || fresh.edge || !['new', 'opened'].includes(fresh.state) || (S.cfgOk && !('cam_ref' in S.cfg));
+    // 크기를 몰라도 (unknown) 가운데만 찾았으면 된다 — 기준점은 위치만 쓴다 (12/8: 배경 판 없이 크기 판정 못 함)
+    bSet.disabled = busy || pico.link !== 'on' || !fresh || fresh.cx_mm == null || fresh.edge || !['new', 'opened', 'unknown'].includes(fresh.state) || (S.cfgOk && !('cam_ref' in S.cfg));
     setText(bSet, fresh || !lk ? '여기가 기준점' : '사진이 멈추길 기다리는 중…');
   }
 
@@ -170,6 +174,11 @@ export function camrefCtl({ send, store }) {
   }
   function onLook(lk) {
     look = lk;
+    if (lk.frame != null && lastFrame != null && lk.frame < lastFrame) {
+      seqMark = null;
+      if (settleAt !== Infinity) settleAt = 0;     // 움직이는 중이면 그대로 (끝나면 다시 정해짐)
+    }
+    if (lk.frame != null) lastFrame = lk.frame;
     if (seqMark === null && performance.now() >= settleAt) seqMark = lk.frame ?? 0;
     const f = freshLook();
     if (f && jog && st) {                         // 움직이기 전 · 뒤 자리로 카메라 방향을 잡는다

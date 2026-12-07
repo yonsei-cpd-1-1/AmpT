@@ -211,3 +211,30 @@ def test_cut_off_ampoule_is_flagged():
     w_mm = up.shape[1] / base.px_per_mm
     to_edge = w_mm * C.SEARCH_X[1] - base.cx_mm          # 몸통 가운데가 찾는 범위 오른쪽 끝에 오게
     assert analyze(_shifted(up, to_edge * base.px_per_mm), already_upright=True).edge
+
+
+def _clutter(up, x_mm, y_mm, ppm, seed=0):
+    """세운 사진에 '뒤에서 어른거리는 어두운 색 조각'을 칠한다 — 12/8 기계에서 배경 시트 없이 뒤에 선 사람
+    (검은 옷 · 기계 데크: 어두워서 채도가 잡음처럼 튐). 조각이 세로로 길게 이어져 있어 옛 코드는 이것을 가장 큰
+    덩어리로 골랐다 (가운데 17 mm, 앰플은 42 mm). 밝기 5~40: 이 사진은 조각 때문에 밝기 맞춤이 1.3배 올라
+    7~54가 됨 — 12/8 기계 데크 실측 (중앙 36~41 · 95 % ≤ 59) 범위."""
+    out = up.copy()
+    rng = np.random.default_rng(seed)
+    x0, x1 = (int(v * ppm) for v in x_mm)
+    y0, y1 = (int(v * ppm) for v in y_mm)
+    small = rng.integers(5, 40, size=(max((y1 - y0) // 12, 1), max((x1 - x0) // 12, 1), 3)).astype(np.uint8)
+    out[y0:y1, x0:x1] = cv2.resize(small, (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
+    return out
+
+
+@pytest.mark.parametrize("name", ["1ml_dot_02.jpg", "2ml_dot_04.jpg", "5ml_01.jpg"])
+def test_moving_background_keeps_position(name):
+    """배경 시트 없이 뒤에 어두운 사람 · 데크가 있어도 앰플 가운데는 그대로 (12/8 기준점 잡기). 크기 · 점은 보장 안 함."""
+    up = upright(cv2.imread(str(V3 / "fixtures" / name)))
+    base = analyze(up, already_upright=True)
+    w_mm = up.shape[1] / base.px_per_mm
+    left = (w_mm * C.SEARCH_X[0] + 1.0, base.cx_mm - 9.0)          # 앰플 왼쪽, 찾는 범위 안 — 위에서 퍽 높이까지
+    busy = _clutter(up, left, (30.0, C.BASE_MM + 0.5), base.px_per_mm)
+    got = analyze(busy, already_upright=True)
+    assert got.cx_mm == pytest.approx(base.cx_mm, abs=0.3), (base.cx_mm, got.cx_mm)
+    assert not got.edge

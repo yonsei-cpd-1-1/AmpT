@@ -300,7 +300,7 @@ class PicoLink(threading.Thread):
                 buf += data
                 *lines, buf = buf.split(b"\n")
                 for ln in lines:
-                    self._handle(ln.decode("utf-8", "replace"))
+                    self._on_line(ln.decode("utf-8", "replace"))
                 buf = buf[-2000:]
             self._send_cmds(tr)
             now = time.monotonic()
@@ -318,7 +318,8 @@ class PicoLink(threading.Thread):
                 t_run = now
                 self.hub.state(self.run_state.msg(self.hub.ts()))
 
-    def _handle(self, line: str):
+    def _on_line(self, line: str):
+        # 이름 주의: `_handle`은 파이썬 3.13 Thread가 쓰는 칸이라 함수가 가려진다 (12/8 Pi, test_threads.py)
         if not line.strip():
             return
         p = parse_line(line)

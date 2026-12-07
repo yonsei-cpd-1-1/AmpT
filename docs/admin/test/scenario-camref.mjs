@@ -45,7 +45,13 @@ export default async function run(p) {
   await settled();
   const cx1 = Number(await shown('#s-tests .cref-nums .num'));
   p.check(Math.abs(cx1 - 37.7) < 0.06, `회전 자리에 정확히 세움 — 가운데 ${cx1}`);
+  // 12/8 실제 기계: Pi 서비스가 다시 떠 사진 번호가 처음부터 + 배경 판 없이 크기 모름 → 버튼이 '멈추길 기다리는 중'에 갇혔음
+  await p.js(`const S = globalThis.__amptCamrefSim; S.unknown = true; S.frameBack = Math.floor(performance.now() / 50) - 5;`);
+  await p.js(`await new Promise((r) => setTimeout(r, 1500));`);   // 새 판정이 화면에 들어올 때까지
+  await settled();
+  p.check((await shown('#s-tests .cref .hint')).includes('크기 모름'), 'Pi가 다시 떠 사진 번호가 처음부터여도 · 크기를 몰라도 기준점 버튼이 켜짐');
   await act('여기가 기준점');
+  await p.js(`globalThis.__amptCamrefSim.unknown = false;`);
   p.check(Math.abs((await cfg('cam_ref')) - 37.7) < 0.06 && (await cfg('cam_dir')) === -1, `기준점 · 방향이 들어감 (${await cfg('cam_ref')} · ${await cfg('cam_dir')})`);
   await p.until(`!document.getElementById('t-next').disabled`);
   p.check((await shown('#s-tests .cref-nums div:nth-child(2) .num')).replace('−', '-') === '0', '기준점에서 0');
