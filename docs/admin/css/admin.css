@@ -14,7 +14,7 @@
   --bg: #0B1618; --well: #060E10; --panel: #0F1F22; --rule: #2A3E41; --track: #1A2B2E;
   --white: #fff; --body: #C9D4D4; --sub: #9DAFB0; --dim: #6D8183;
   --acc: #27D9C6; --acc-hi: #8CF2E6; --ink: #072A28;
-  --warn: #FFB547; --warn-hi: #FFD596; --bad: #FF6B5E; --bad-ink: #2B0704; --glass: #C98A3B;
+  --warn: #FFB547; --warn-hi: #FFD596; --live: #FF3B3B; --bad: #FF6B5E; --bad-ink: #2B0704; --glass: #C98A3B;
   --kr: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --num: "Barlow Condensed", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -243,6 +243,7 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
 .chart { width: 100%; height: 104px; display: block; margin-top: 4px; }
 .chart text { font-family: var(--kr); }
 .hint { color: var(--dim); font-size: 13px; margin-top: 8px; }
+.hint.warn { color: var(--warn-hi); }
 
 /* ══ 아직 없는 화면 ══ */
 .empty { display: grid; place-content: center; justify-items: start; height: 100%; padding-bottom: 120px; }
@@ -453,3 +454,53 @@ td.def { font: 500 17px var(--num); color: var(--dim); }
 #s-firmware .head { grid-column: 1; margin-bottom: 18px; }
 #s-firmware .flow { grid-column: 1; overflow: auto; padding: 0 12px 120px 0; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
 #s-firmware a.btn { text-decoration: none; }
+
+/* ── LIVE: 라이브 화면 (live/)을 끼워 보인다. 빨간 점은 서버에 닿을 때만 켜진다 (정지 버튼의 빨강과 헷갈리지 않게 평소엔 꺼 둠) ── */
+nav a.sep { margin-top: 12px; }
+nav a.sep::after { content: ""; position: absolute; left: 24px; right: 24px; top: -6px; height: 1px; background: var(--rule); }
+nav a.onair { font: 600 17px/1.3 var(--num); letter-spacing: .09em; display: flex; align-items: center; gap: 9px; }
+#nav-demo, .ldot { flex: none; width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--dim); transition: background-color .2s ease, box-shadow .2s ease; }
+#nav-demo.on, .ldot.on { background: var(--live); box-shadow: 0 0 0 0 rgba(255,59,59,.55); animation: onair 2.2s var(--ease-out) infinite; }
+#nav-demo.lost, .ldot.lost { background: var(--warn); box-shadow: none; animation: none; }
+@keyframes onair { 0% { box-shadow: 0 0 0 0 rgba(255,59,59,.55); } 70%, 100% { box-shadow: 0 0 0 7px rgba(255,59,59,0); } }
+@media (prefers-reduced-motion: reduce) { #nav-demo.on, .ldot.on { animation: none; box-shadow: 0 0 8px rgba(255,59,59,.6); } }
+.ltitle { display: flex; align-items: center; gap: 10px; font: 600 25px/1 var(--num); letter-spacing: .09em; }
+.ltitle .ldot { width: 11px; height: 11px; }
+#s-demo { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 14px; padding-bottom: 22px; }
+#s-demo .head { align-items: center; gap: 10px; }
+#s-demo .head h2 { margin-right: 4px; }
+.dlink { font-size: 13.5px; color: var(--warn-hi); margin-right: 8px; white-space: nowrap; }
+.dstage { position: relative; border-radius: 8px; overflow: hidden; background: var(--well); box-shadow: inset 0 0 0 1px var(--rule); }
+.dstage iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--well); }
+.dkeys { position: absolute; left: 50%; top: 14px; transform: translateX(-50%); z-index: 2; padding: 8px 14px; border-radius: 5px; white-space: nowrap;
+  background: rgba(20,39,43,.96); color: var(--warn-hi); font-size: 13.5px; box-shadow: inset 0 0 0 1px rgba(255,181,71,.38), 0 10px 30px rgba(0,0,0,.4); }
+.dsetup { align-self: start; max-width: 660px; margin-top: 34px; }
+.dsetup h3 { font-size: 24px; font-weight: 600; color: var(--white); }
+.dsetup > p { color: var(--sub); margin-top: 8px; }
+.dfield { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; margin-top: 18px; }
+.dfield .inp { align-items: center; }
+.dfield .inp input { font: 500 15px/1 var(--mono); }
+.derr { color: var(--warn-hi); font-size: 13.5px; margin-top: 9px; }
+.dpicks { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.dpicks small { color: var(--dim); font: 500 12px var(--mono); }
+.dsetup ul.plain { margin-top: 22px; font-size: 14px; color: var(--sub); }
+.dsetup ul.plain li { padding: 4px 0 4px 14px; position: relative; }
+.dsetup ul.plain li::before { content: ""; position: absolute; left: 0; top: 13px; width: 5px; height: 1px; background: var(--dim); }
+.dsetup .acts { display: flex; gap: 10px; margin-top: 20px; }
+/* 전체 화면: 메뉴 · 상태 줄을 감춘다. 끝내기 버튼은 맨 위에 마우스를 대면 나온다 */
+body.demo-full { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-width: 0; }
+body.demo-full nav, body.demo-full header, body.demo-full #s-demo .head { display: none; }
+body.demo-full main { padding: 0; }
+body.demo-full #s-demo { padding: 0; gap: 0; grid-template-rows: minmax(0, 1fr); }
+body.demo-full .dstage { border-radius: 0; box-shadow: none; }
+.dexit { display: none; position: absolute; left: 0; right: 0; top: 0; height: 18px; z-index: 3; }
+body.demo-full .dexit { display: block; }
+.dexit .btn { position: absolute; left: 50%; top: 12px; transform: translate(-50%, -8px); opacity: 0; pointer-events: none; background: rgba(20,39,43,.96);
+  transition: opacity .15s ease, transform .18s var(--ease-out); }
+.dexit:hover .btn, .dexit .btn:focus-visible { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+/* 이 탭에서는 정지 버튼이 화면을 덜 가리게 작게. 기계가 안 붙어 있으면 감춘다 */
+body[data-screen="demo"] #stopbox { width: auto; right: 46px; bottom: 42px; display: grid; justify-items: end; }
+body[data-screen="demo"] #stop { width: auto; height: 54px; padding: 0 22px; font-size: 20px; gap: 10px; }
+body[data-screen="demo"] #stop:disabled, body[data-screen="demo"].sim #stopbox { display: none; }
+body[data-screen="demo"] #stopped { width: 320px; }
+body.demo-full #stopbox { right: 20px; bottom: 20px; }

@@ -1,7 +1,7 @@
 // AmpT 관리자 웹 — 틀: 메뉴 · 위 상태 줄 · 정지 · 화면 바꾸기.
 // 주소 뒤 ?sim=1 이면 연습 모드로 바로 연다 (&speed=10 = 가짜 기계 빨리 감기 — 자동 확인용).
 
-import { h, fmt, setText, setClass, toast } from './ui.js';
+import { h, setText, setClass, toast } from './ui.js';
 import { pico, S, on, go, run, connectSim, reconnectSerial, resume, unsaved } from './state.js';
 import { serialSupported } from './transport.js';
 import { mountStart } from './screens/start.js';
@@ -11,6 +11,7 @@ import { mountTests, testsBadge } from './screens/tests.js';
 import { mountLog } from './screens/log.js';
 import { mountRun } from './screens/run.js';
 import { mountFirmware } from './screens/firmware.js';
+import { mountDemo } from './screens/demo.js';
 
 const $ = (id) => document.getElementById(id);
 const JOB = { HOME: '원점 찾는 중', RAIL: '레일 도는 중', ZSET: '높이 맞추는 중', SERVO: '서보 도는 중', ALIGN: '회전 중', BREAK: '미는 중', MOVE: '움직이는 중', STOPPING: '멈추는 중' };
@@ -26,6 +27,7 @@ const screens = {
   log: { el: $('s-log'), mount: mountLog },
   run: { el: $('s-run'), mount: mountRun },
   firmware: { el: $('s-firmware'), mount: mountFirmware },
+  demo: { el: $('s-demo'), mount: mountDemo },
 };
 export function register(name, el, mount) { screens[name] = { el, mount }; }
 
@@ -37,6 +39,7 @@ function route() {
   if (!screens[r] && !SOON[r]) { r = 'start'; sub = undefined; }
   for (const a of document.querySelectorAll('#menu a')) setClass(a, 'on', a.dataset.r === r);
   for (const sc of document.querySelectorAll('main > .screen')) sc.hidden = true;
+  document.body.dataset.screen = r;                  // 화면마다 틀을 다르게 (LIVE 탭: 정지 버튼을 작게)
   const sc = screens[r];
   if (shownScreen && shownScreen !== sc) shownScreen.api?.hide?.();
   shownScreen = sc ?? null;
@@ -50,7 +53,7 @@ function route() {
     $('s-soon').hidden = false;
   }
   setText($('nav-tests'), testsBadge());
-  document.title = `AmpT 기계 관리 — ${document.querySelector('#menu a.on')?.firstChild?.textContent ?? ''}`;
+  document.title = `AmpT 기계 관리 — ${[...(document.querySelector('#menu a.on')?.childNodes ?? [])].find((n) => n.nodeType === 3)?.textContent ?? ''}`;
 }
 window.addEventListener('hashchange', route);
 
@@ -65,12 +68,12 @@ function paint() {
   else setText(stEl, [...new Set(st.jobs.map((j) => JOB[j] ?? j))].join(' · ') || '움직이는 중');
   setClass(stEl, 'bad', live && st.st === 'STOPPED' || link === 'mute');
   [...$('h-homed').children].forEach((el, i) => setClass(el, 'on', live && st.homed.includes('XZCR'[i])));
-  setText($('h-f'), live ? `${fmt(st.f)} N` : '—');
   const door = $('h-door');
   setText(door, !live ? '—' : st.warn.includes('DOOR_IGNORE') ? '안 봄' : st.door ? '열림' : '닫힘');
   setClass(door, 'warn', live && (st.door === 1 || st.warn.includes('DOOR_IGNORE')));
   setText($('h-hall'), live ? String(st.hall ?? '—') : '—');
 
+  setClass(document.body, 'sim', !!(pico.sim && pico.transport));      // 연습 모드 (LIVE 탭: 가짜 기계면 정지 버튼을 안 띄운다)
   const modes = [];
   if (pico.sim && pico.transport) modes.push('연습 모드 — 가짜 기계입니다. 실제로는 아무것도 움직이지 않습니다');
   if (live) {
@@ -139,6 +142,7 @@ on('connected', () => { if ((location.hash || '#/start') === '#/start' && !pico.
 
 // ───────────── 시작 ─────────────
 const q = new URLSearchParams(location.search);
+screens.demo.api = mountDemo(screens.demo.el);       // LIVE 탭은 미리 만들어 둔다 — 메뉴의 빨간 점이 라이브 서버가 살아 있는지 알려 준다
 paint();
 route();
 if (q.has('sim')) connectSim({ timeScale: Number(q.get('speed')) || 1 }).then(() => { if (!location.hash) go('operate'); });

@@ -19,6 +19,7 @@
     <a href="#/run" data-r="run">연속 동작</a>
     <a href="#/firmware" data-r="firmware">펌웨어</a>
     <a href="#/log" data-r="log">기록</a>
+    <a href="#/demo" data-r="demo" class="sep onair"><i id="nav-demo"></i>LIVE</a>
   </div>
   <div class="port" id="port"><b><i></i><span id="port-t">연결 안 됨</span></b><span id="port-s">시작 화면에서 연결합니다</span></div>
 </nav>
@@ -26,7 +27,6 @@
 <header id="hdr" class="off">
   <div class="st">기계 상태<b id="h-st">—</b></div>
   <div class="st">원점<div class="homed" id="h-homed"><i>푸셔</i><i>높이</i><i>클램프</i><i>레일</i></div></div>
-  <div class="st">푸셔 힘<b class="num" id="h-f">—</b></div>
   <div class="st">앞문<b id="h-door">—</b></div>
   <div class="st">홀 센서<b class="num" id="h-hall">—</b></div>
   <div class="modes" id="h-modes"></div>
@@ -40,6 +40,7 @@
   <section class="screen" id="s-log" hidden></section>
   <section class="screen" id="s-run" hidden></section>
   <section class="screen" id="s-firmware" hidden></section>
+  <section class="screen" id="s-demo" hidden></section>
   <section class="screen" id="s-soon" hidden></section>
   <div id="toasts" aria-live="polite"></div>
   <div id="stopbox">

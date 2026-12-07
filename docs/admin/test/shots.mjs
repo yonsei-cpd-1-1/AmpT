@@ -75,6 +75,7 @@ const page = {
     console.log(`· ${name}.png`);
   },
   sleep,
+  ignore: [],                     // 시나리오가 일부러 낸 오류 줄 (정규식) — 끝에 셀 때 뺀다
   check(cond, what) { if (!cond) errors.push(`확인 실패: ${what}`); },
 };
 
@@ -85,5 +86,6 @@ try {
   await scn.default(page);
 } catch (e) { errors.push(`시나리오 오류: ${e?.stack ?? e}`); }
 
-console.log(errors.length ? `\n오류 ${errors.length}개\n - ${errors.join('\n - ')}` : `\n오류 없음 — 그림: ${OUT}`);
-done(errors.length ? 1 : 0);
+const real = errors.filter((e) => !page.ignore.some((re) => re.test(e)));
+console.log(real.length ? `\n오류 ${real.length}개\n - ${real.join('\n - ')}` : `\n오류 없음 — 그림: ${OUT}`);
+done(real.length ? 1 : 0);

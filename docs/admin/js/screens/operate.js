@@ -79,14 +79,50 @@ export function mountOperate(root) {
     const txt = `${d > 0 ? '+' : '−'}${Math.abs(d)}`;
     return cmdBtn([h('span', { class: 'num' }, txt), small ? h('small', {}, small) : null], () => `JOG ${ax} ${d} ${speed[ax]}`, { act: `jog:${d}` });
   }
+  /**
+   * 고른 속도가 실제로 얼마로 나가는지 — 펌웨어 (machine.h cmdMove)와 같은 규칙.
+   * 그 축의 최대 속도 (설정값)를 넘지 못하고, 원점을 찾기 전에는 원점 찾는 속도까지만 낸다 (레일은 한도를 풀었으면 예외).
+   */
+  function speedCap(ax) {
+    const st = pico.status, cfg = S.cfg, want = speed[ax];
+    if (pico.link !== 'on' || !st) return { eff: want, why: '' };
+    let eff = want, why = '';
+    const vmax = cfg[`${ax}_v`];
+    if (Number.isFinite(vmax) && eff > vmax) { eff = vmax; why = 'max'; }
+    const L = { x: 'X', z: 'Z', cl: 'C', rail: 'R' }[ax];
+    const slow = L && !st.homed.includes(L) && !(ax === 'rail' && st.warn.includes('JOG_FREE'));
+    const hv = ax === 'rail' ? cfg.rail_home_v : cfg.home_v;
+    if (slow && Number.isFinite(hv) && eff > hv) { eff = hv; why = 'home'; }
+    return { eff, why };
+  }
+  const SPEED_USE = {
+    x: '± 버튼과 "그 자리로"가 이 속도를 따릅니다. 원점 찾기 · 뒤로 빼기는 설정값의 속도로 움직입니다.',
+    z: '± 버튼과 "그 높이로"가 이 속도를 따릅니다. 원점 찾기 · 크기 버튼은 설정값의 속도로 움직입니다.',
+    cl: '± 버튼과 "그 자리로"가 이 속도를 따릅니다. 원점 찾기 · 쉬는 자리 · 지나가는 자리는 설정값의 속도로 움직입니다.',
+    rail: '± 버튼이 이 속도를 따릅니다. 원점 찾기 · 다음 칸으로는 설정값의 속도로 돕니다.',
+    rot: '± 버튼이 이 속도를 따릅니다.',
+  };
+  let speedNote = null;        // 지금 보이는 축의 속도 안내 { ax, el, unit }
+  function paintSpeedNote() {
+    if (!speedNote?.el.isConnected) return;
+    const { ax, el, unit } = speedNote, { eff, why } = speedCap(ax);
+    const text = why === 'home' ? `원점을 찾기 전이라 지금은 ${trim(eff)} ${unit}까지만 냅니다. 더 빠르게 골라도 같습니다 — 원점을 찾으면 고른 속도를 따릅니다.`
+      : why === 'max' ? `이 축의 최대 속도가 ${trim(eff)} ${unit}라 그보다 빠르게 골라도 같습니다 (설정값에서 바꿉니다).`
+        : SPEED_USE[ax];
+    setText(el, text);
+    setClass(el, 'warn', !!why);
+  }
   function speedRow(ax) {
     const [lo, hi, step, , unit] = SPEED[ax];
     const out = h('span', { class: 'num' }, String(speed[ax]));
     const inp = h('input', { type: 'range', min: lo, max: hi, step, value: speed[ax], 'aria-label': '속도' });
+    const note = h('p', { class: 'hint' });
+    speedNote = { ax, el: note, unit };
     const paint = () => inp.style.setProperty('--p', `${((speed[ax] - lo) / (hi - lo)) * 100}%`);
-    inp.addEventListener('input', () => { speed[ax] = Number(inp.value); setText(out, String(speed[ax])); paint(); });
+    inp.addEventListener('input', () => { speed[ax] = Number(inp.value); setText(out, String(speed[ax])); paint(); paintSpeedNote(); });
     paint();
-    return [h('div', { class: 'sec' }, '속도'), h('div', { class: 'speed' }, inp, out, unit)];
+    queueMicrotask(paintSpeedNote);
+    return [h('div', { class: 'sec' }, '손으로 움직일 때 속도'), h('div', { class: 'speed' }, inp, out, unit), note];
   }
   /** 숫자 칸 + 버튼: 그 값으로 명령 */
   function numField(placeholder, unit, label, cmdFn, opt = {}) {
@@ -153,7 +189,7 @@ export function mountOperate(root) {
       h('div', { class: 'sec' }, '돌리기 (+ = 위에서 보아 반시계)'),
       h('div', { class: 'jog' }, jogBtn('rot', -360, '한 바퀴'), jogBtn('rot', -90), jogBtn('rot', 90), jogBtn('rot', 360, '한 바퀴')),
       numField('각도 (−720 ~ 720)', '°', '정렬 속도로', (v) => `ALIGN ${v}`),
-      p('hint', '"정렬 속도로"는 실제 정렬 때와 같은 빠르기로 돕니다 (ALIGN). 위 버튼은 아래 속도를 따릅니다.'),
+      p('hint', '"정렬 속도로"는 실제 정렬 때와 같은 빠르기로 돕니다 (ALIGN).'),
       speedRow('rot'),
     ],
     servo: () => [
@@ -260,6 +296,7 @@ export function mountOperate(root) {
   }
 
   function refresh() {
+    paintSpeedNote();
     const st = pico.status, cfg = S.cfg, live = pico.link === 'on' && !!st;
     const H = (L) => !!st && st.homed.includes(L);
     map.update(live ? st : null, cfg, sel);

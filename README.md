@@ -84,7 +84,8 @@ tools/pico.sh term           # 시리얼 창 — HOME, STATUS 등을 직접 쳐 
 tools/pico.sh admin          # 맥 (윈도우: .\tools\pico admin) — 이 컴퓨터에서 띄우고 크롬으로 연다. 끝내기 Ctrl+C
 ```
 
-- 화면: **시작**(전원 · 연결 순서, 끊겼을 때) · **조작**(그림에서 부품을 골라 움직이기, 힘 · 홀 그래프) · **설정값**(쉬운 이름 표, 저장 전 비교 · 자동 백업) · **시험**(남은 시험을 단계로 안내) · **연속 동작**(한 칸 보내고 깨기 되풀이) · **펌웨어**(굽는 순서) · **기록**(주고받은 줄 내려받기, 시험 결과 복사).
+- 화면: **시작**(전원 · 연결 순서, 끊겼을 때) · **조작**(그림에서 부품을 골라 움직이기, 힘 · 홀 그래프) · **설정값**(쉬운 이름 표, 저장 전 비교 · 자동 백업) · **시험**(남은 시험을 단계로 안내) · **연속 동작**(한 칸 보내고 깨기 되풀이) · **펌웨어**(굽는 순서) · **기록**(주고받은 줄 내려받기, 시험 결과 복사) · **LIVE**(라이브 화면 `live/`을 이 탭 안에 띄우기).
+- **LIVE 탭**은 Pi가 내보내는 라이브 화면 (기계 안 카메라 · 폰 카메라 · 판정)을 그대로 끼워 보인다 (보기만 — Pico를 연결하지 않아도 열리고 기계를 움직이지 않는다). 메뉴의 점은 라이브 서버에 닿을 때만 빨갛게 켜진다. 처음 한 번 탭에서 라이브 화면 주소를 넣으면 그 브라우저가 기억한다. `…/admin/#/demo?live=<주소>`로 열어도 된다 (기억한 뒤 주소 줄에서 지운다). 주소는 저장소에 적지 않는다. 폰 영상은 https 공개 주소일 때만 나온다. 라이브 화면의 키 (`D` · `T` · `R`)는 그 화면을 한 번 누른 뒤에 듣는다 — 기계가 연결돼 있으면 그동안 Space 정지가 안 들으므로 5초 뒤 저절로 되돌린다.
 - **정지는 Space · Esc 또는 오른쪽 아래 빨간 버튼.** 그래도 안 멈추면 12 V 플러그를 뽑는다.
 - 전원 순서는 12 V → USB. 포트는 한 프로그램만 쓸 수 있으니 `pico term` 창과 다른 탭의 관리자 웹은 닫는다.
 - 기계 없이 눌러 보기: 시작 화면의 [기계 없이 연습 모드로] (가짜 기계 — 아무것도 움직이지 않는다).
@@ -92,7 +93,7 @@ tools/pico.sh admin          # 맥 (윈도우: .\tools\pico admin) — 이 컴�
 - 고칠 때: 프레임워크 · 빌드 없이 `docs/admin/js/`의 ES 모듈이다. 줄 규약은 `js/parse.js` · `js/pico.js`, 시험 절차는 `js/procedures/*.js` (데이터), 가짜 기계는 `js/fake.js`.
   - `config.h`의 설정값을 바꿨으면 `python3 tools/config_json.py` (→ `js/config.gen.js`), 새 이름이면 `js/config-names.js`에 쉬운 이름도.
   - 펌웨어를 바꿨으면 `tools/pico.sh build ampt3` → `python3 tools/admin_fw.py` (→ `docs/admin/fw/`, 펌웨어 화면이 내려 주는 파일).
-  - 확인: `node --test --test-force-exit docs/admin/test/*.test.mjs`, 화면은 `node docs/admin/test/shots.mjs <그림 폴더> [docs/admin/test/scenario-*.mjs]` (헤드리스 크롬, 연습 모드).
+  - 확인: `node --test --test-force-exit docs/admin/test/*.test.mjs`, 화면은 `node docs/admin/test/shots.mjs <그림 폴더> [docs/admin/test/scenario-*.mjs]` (헤드리스 크롬, 연습 모드). LIVE 탭에 진짜 라이브 화면까지 끼워 보려면 `tools/live.sh sim`을 띄우고 `AMPT_LIVE=http://localhost:8000/`을 앞에 붙여 `scenario-demo.mjs`를 돌린다.
 
 ## 규칙
 
