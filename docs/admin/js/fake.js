@@ -2,7 +2,7 @@
 // firmware/ampt3/machine.h의 명령 · 답 · 인터록을 줄 단위로 흉내 낸다 (스텝 · 가속 · 스위치 물리는 없고 시간만 맞춘다).
 // 진짜와 다른 점: 가속 없이 일정한 속도, 원점 스위치 오류 · 홀 오차 · 로드셀 고장은 일어나지 않는다, 앰플은 늘 깨진다.
 
-import { CONFIG, FW } from './config.gen.js';
+import { CONFIG, FW, RAIL } from './config.gen.js';
 
 // 12/7 기계에 저장된 값 (logs/pico_config_20261207_after_drag.txt + 그날 낮 dir_rot 0). 순환 방향만 아직 빈칸
 export const MACHINE_SAVED = {
@@ -14,7 +14,7 @@ export const MACHINE_SAVED = {
 const AX = ['x', 'z', 'cl', 'rail', 'rot'];
 const LIN = { x: true, z: true, cl: true };
 const SIZES = [1, 2, 5, 10];
-const LAP = 448, CELL = 56, POS_TOL = 0.05;
+const LAP = RAIL.lap, CELL = RAIL.cell, POS_TOL = 0.05;
 const HELP = [
   '── ampt3 명령 (#n을 앞에 붙이면 답에도 붙음) ──',
   'HOME [x|z|cl|rail]   원점: X → 클램프 → Z → Z 10 mL 높이 → 서보 → 레일 홀. k0을 비우고!',

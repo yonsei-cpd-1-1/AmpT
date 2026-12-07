@@ -9,6 +9,7 @@ import { h, s, trim, setText, setClass } from './ui.js';
 import { pico, S, go } from './state.js';
 import { parseLive } from './screens/demo.js';
 import { g, rest, railOpen } from './procedures/common.js';
+import { RAIL } from './config.gen.js';
 
 const KEY = 'ampt.live';                                  // LIVE 탭과 같은 자리 (주소는 이 브라우저에만)
 const TIP = { '1ml': 53.4, '2ml': 63.5, '5ml': 73.8 };    // 새 앰플 끝 높이 mm (vision/v3/config.py SIZES)
@@ -37,10 +38,10 @@ export const offFromRef = (cx, ref, dir) => (cx == null || ref == null || !dir ?
 const SIM = { dir: -1, center: 37.7, cradles: { 0: 1.4, 2: -2.2, 4: 3.1, 6: -0.6 }, frameBack: 0, unknown: false };
 globalThis.__amptCamrefSim = SIM;
 function simLook(fp) {
-  const b = fp.ax.rail.pos, LAP = 448;
+  const b = fp.ax.rail.pos, LAP = RAIL.lap;
   let best = null;
   for (const [n, off] of Object.entries(SIM.cradles)) {
-    const e = ((b - 56 * (Number(n) + 3) + off + LAP / 2) % LAP + LAP) % LAP - LAP / 2;   // n번 요람이 회전 자리를 지나간 양
+    const e = ((b - RAIL.cell * (Number(n) + 3) + off + LAP / 2) % LAP + LAP) % LAP - LAP / 2;   // n번 요람이 회전 자리를 지나간 양
     if (!best || Math.abs(e) < Math.abs(best.e)) best = { n: Number(n), e };
   }
   const moving = fp.ax.rail.moving, frame = Math.floor(performance.now() / 50) - SIM.frameBack;
@@ -71,8 +72,8 @@ export function camrefCtl({ send, store }) {
   const vCx = h('b', { class: 'num' }), vOff = h('b', { class: 'num' }), vDir = h('span', {}), vLook = h('p', { class: 'hint' });
   const warn = h('p', { class: 'note', role: 'status' });
   const jogBtns = JOGS.map((d) => h('button', { class: 'btn sm', onclick: () => doJog(d) }, d > 0 ? `+${trim(d)}` : trim(d)));
-  const cellBack = h('button', { class: 'btn sm ghost', onclick: () => doJog(-56) }, '한 칸 뒤 (−56)');
-  const cellFwd = h('button', { class: 'btn sm ghost', onclick: () => doJog(56) }, '한 칸 앞 (+56)');
+  const cellBack = h('button', { class: 'btn sm ghost', onclick: () => doJog(-RAIL.cell) }, `한 칸 뒤 (−${RAIL.cell})`);
+  const cellFwd = h('button', { class: 'btn sm ghost', onclick: () => doJog(RAIL.cell) }, `한 칸 앞 (+${RAIL.cell})`);
   const bRest = h('button', { class: 'btn sm ghost', onclick: () => send([`GO cl ${g(rest(S.cfg))}`]) }, '다 했으면 클램프를 쉬는 자리로');
   const bSet = h('button', { class: 'btn pri', onclick: () => capture() }, '여기가 기준점');
   const noAddr = h('div', { class: 'cref-noaddr', hidden: true },

@@ -4,6 +4,7 @@
 import { h, s, fmt, trim, clock, setText, setClass, confirmBox, download } from '../ui.js';
 import { pico, S, on, run, confirmHome } from '../state.js';
 import { buildMap } from '../map.js';
+import { RAIL } from '../config.gen.js';
 import { lineChart } from '../chart.js';
 
 const TITLE = { x: '푸셔', z: '높이', cl: '클램프', rail: '순환 레일', rot: '회전', servo: '서보', break: '깨는 자리', hall: '홀 센서' };
@@ -176,7 +177,7 @@ export function mountOperate(root) {
     ],
     rail: () => [
       h('div', { class: 'sec' }, '움직이기'),
-      h('div', { class: 'jog' }, jogBtn('rail', -56, '한 칸 뒤'), jogBtn('rail', -20), jogBtn('rail', 20), jogBtn('rail', 56, '한 칸 앞')),
+      h('div', { class: 'jog' }, jogBtn('rail', -RAIL.cell, '한 칸 뒤'), jogBtn('rail', -20), jogBtn('rail', 20), jogBtn('rail', RAIL.cell, '한 칸 앞')),
       h('div', { class: 'row' },
         cmdBtn('원점 찾기', () => 'HOME rail', { act: 'home', confirm: confirmHome }),
         cmdBtn('다음 칸으로', () => `RAIL 1 ${railSize}`, { act: 'next' })),

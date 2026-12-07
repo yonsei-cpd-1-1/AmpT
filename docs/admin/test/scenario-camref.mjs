@@ -31,7 +31,7 @@ export default async function run(p) {
   await p.until(`document.querySelector('#s-tests .cref .hint')?.textContent.includes('안 보입니다')`);
   p.check(true, '원점 직후 회전 자리는 빈 칸 (5번) — 앰플이 안 보인다고 알림');
   p.check(await p.js(`return document.getElementById('t-next').disabled;`), '기준점 전에는 다음이 꺼짐');
-  await act('한 칸 뒤 (−56)');
+  await act('한 칸 뒤 (−55.5)');
   await settled();
   const cx0 = Number(await shown('#s-tests .cref-nums .num'));
   p.check(Math.abs(cx0 - (37.7 - 3.1)) < 0.05, `요람 4번이 보임 — 가운데 ${cx0} (기준보다 3.1 mm 앞이라 34.6)`);

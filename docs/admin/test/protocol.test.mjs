@@ -12,7 +12,7 @@ import path from 'node:path';
 import { parseLine, parseConfigLine, fields } from '../js/parse.js';
 import { Pico, timeoutFor } from '../js/pico.js';
 import { FakeTransport } from '../js/transport.js';
-import { CONFIG } from '../js/config.gen.js';
+import { CONFIG, FW } from '../js/config.gen.js';
 import { explain } from '../js/errors.js';
 import { NAMES, VIEW_GROUPS, viewGroup } from '../js/config-names.js';
 
@@ -171,7 +171,7 @@ test('연결: READY · 저장값 · 빈칸 · 상태', async () => {
   const { pico, r } = await rig();
   assert.deepEqual(r, { ok: true });
   assert.equal(pico.link, 'on');
-  assert.deepEqual([pico.ready.fw, pico.ready.version, pico.ready.saved], ['ampt3', '0.2', 23]);
+  assert.deepEqual([pico.ready.fw, pico.ready.version, pico.ready.saved], ['ampt3', FW.version, 23]);
   assert.deepEqual(pico.ready.nocal, ['dir_rail', 'x_touch_10', 'cam_ref']);     // 앰플 기준점은 잡기 전까지 빈칸
   assert.equal(pico.status.st, 'IDLE');
   assert.equal(pico.status.homed, '');

@@ -135,6 +135,8 @@ struct Machine {
   int hMin, hMax;
   int32_t hIn, hOut, hCenter;
   bool hInWin, hOutSet;
+  uint8_t hOnN, hOffN, hBackN;   // 원점 찾기: 문턱을 연속으로 넘은 · 내려간 · 다시 넘은 루프 수 (HALL_PERSIST)
+  int32_t hOnPos;
   // 레일 · 홀
   int32_t railCell;
   int32_t railTrim;  // RAIL의 보정 mm (스텝). railTrimOn이면 칸 자리 + 이만큼, 요람별 보정 cr은 안 씀 (12/8 Q-104)
@@ -142,6 +144,11 @@ struct Machine {
   int hallRaw, hallBase;
   bool hallBaseOk, hallIn;
   int32_t hallHalfW, hallLastLap, hallExitPos;
+  uint8_t hallOnN, hallOffN;   // 운전 중 감시: 연속 루프 수 (HALL_PERSIST)
+  int hallBuf[5];               // 최근 5번 읽은 값 → 가운데 값 hallMed (1~2번짜리 튐을 지움, 12/8). 원점 찾기의 기준값에만 —
+  int hallMed;                  //   들어감 · 나감 자리는 늦음이 없게 원래 값 + 연속 확인 (HALL_PERSIST)
+  uint8_t hallBufN, hallBufI;
+  int32_t hallOnPos;
   float hallLastErr;
   bool hallStream;
   int hallStreamBase;
@@ -374,6 +381,10 @@ struct Machine {
     hallRaw = hallBase = 0;
     hallBaseOk = hallIn = hallStream = false;
     hallHalfW = hallLastLap = hallExitPos = 0;
+    hOnN = hOffN = hBackN = hallOnN = hallOffN = 0;
+    hallBufN = hallBufI = 0;
+    hallMed = 0;
+    hIn = hOut = hCenter = hOnPos = hallOnPos = 0;
     hallLastErr = 0;
     svState = svWant = 0;
     lcRaw = 0;
@@ -437,6 +448,22 @@ struct Machine {
   void moveToPos(int i, int32_t p, float vU) { moveSteps(i, p - ax[i].pos, vU); }
 
   // 입력을 1 ms마다 보므로 문턱을 넘은 순간은 평균 반 틱 전이다 → 그만큼 되돌린 위치
+  // 홀: 최근 5번의 가운데 값. 모터 잡음은 1~2 루프짜리 튐이라 여기서 사라진다 (원점 찾기 기준값 · 흔들림 확인에 씀)
+  int hallMedian(int v) {
+    hallBuf[hallBufI] = v;
+    hallBufI = (hallBufI + 1) % 5;
+    if (hallBufN < 5) hallBufN++;
+    int t[5], n = hallBufN;
+    for (int i = 0; i < n; i++) t[i] = hallBuf[i];
+    for (int i = 1; i < n; i++)
+      for (int j = i; j > 0 && t[j - 1] > t[j]; j--) {
+        int k = t[j - 1];
+        t[j - 1] = t[j];
+        t[j] = k;
+      }
+    return t[n / 2];
+  }
+
   int32_t lagPos(int i) { return ax[i].pos - ax[i].sgn * (int32_t)(ax[i].hz * 0.0005f); }
 
   void halt(int i) {  // 그 자리에서 바로
@@ -603,10 +630,19 @@ struct Machine {
     Axis& a = ax[AX_RAIL];
     int dev = abs(hallRaw - hallBase);
     const double lap = RAIL_STEPS_PER_CELL * 8.0;
-    if (!hallIn && dev > cfg[K_hall_on]) {
+    // 잡음 한 번은 자석이 아니다: 문턱을 HALL_PERSIST번 연속 넘어야 들어감, 자리는 처음 넘은 순간 (원점 찾기와 같은 규칙)
+    if (!hallIn) {
+      if (dev > cfg[K_hall_on]) {
+        if (hallOnN++ == 0) hallOnPos = lagPos(AX_RAIL);
+      } else {
+        hallOnN = 0;
+      }
+    }
+    if (!hallIn && hallOnN >= HALL_PERSIST) {
       hallIn = true;
+      hallOnN = hallOffN = 0;
       // 서 있을 때, 또는 방금 나온 자리 근처에서 다시 잡힌 것(경계의 잡음)은 비교하지 않는다
-      double logical = (double)(lagPos(AX_RAIL) + a.sgn * hallHalfW - zero[AX_RAIL]);
+      double logical = (double)(hallOnPos + a.sgn * hallHalfW - zero[AX_RAIL]);
       int32_t m = (int32_t)llround(logical / lap);
       if (!a.moving || labs((long)(a.pos - hallExitPos)) < (long)(30.0f * SPU_RAIL)) {
         hallLastLap = m;  // 비교는 안 해도 이 바퀴의 자석은 본 것 (안 그러면 지나간 뒤 MISS로 잘못 멈춤)
@@ -626,9 +662,13 @@ struct Machine {
         homed[AX_RAIL] = false;
         emit(P_BOTH, "EV HALL ERR=%.2f STOP", eMm);
       }
-    } else if (hallIn && dev < cfg[K_hall_off]) {
-      hallIn = false;
-      hallExitPos = a.pos;
+    } else if (hallIn) {
+      hallOffN = dev < cfg[K_hall_off] ? hallOffN + 1 : 0;
+      if (hallOffN >= HALL_PERSIST) {
+        hallIn = false;
+        hallOffN = 0;
+        hallExitPos = a.pos;
+      }
     }
     if (a.moving && a.sgn > 0 && homed[AX_RAIL]) {  // 자석이 와야 할 자리를 지났는데 못 봄
       double logical = (double)(a.pos - zero[AX_RAIL]) - hallHalfW - 3.0 * SPU_RAIL;
@@ -750,31 +790,32 @@ struct Machine {
   // 자석 없는 구간에서 기준값 → 한 바퀴 안에서 자석 구간(들어감 · 나감)을 찾아 가운데 = 0 → 뒤에서 다가가 멈춤
   int homeRail() {
     Axis& a = ax[AX_RAIL];
-    int h = hallRaw;
+    int h = hallRaw, hm = hallMed;  // hm = 튐을 지운 값 (기준값 · 흔들림 확인)
     switch (hPh) {
       case 0:
         homed[AX_RAIL] = false;
         hallBaseOk = false;
         hTries = 0;
-        hMin = hMax = h;
+        hMin = hMax = hm;
         moveRel(AX_RAIL, 25.0f, cfg[K_rail_home_v]);
         hPh = 1;
         return 0;
       case 1:
-        if (h < hMin) hMin = h;
-        if (h > hMax) hMax = h;
+        if (hm < hMin) hMin = hm;
+        if (hm > hMax) hMax = hm;
         if (a.moving) return 0;
         if (hMax - hMin < HALL_FLAT) {
           hallBase = (hMin + hMax) / 2;
           hallBaseOk = true;
           hInWin = false;
+          hOnN = hOffN = 0;
           moveRel(AX_RAIL, RAIL_LAP_MM + 60.0f, cfg[K_rail_home_v]);
           hPh = 2;
         } else if (++hTries >= 4) {
           snprintf(hWhy, sizeof(hWhy), "rail HALL (값이 계속 흔들림 %d~%d)", hMin, hMax);
           return -1;
         } else {
-          hMin = hMax = h;  // 자석 근처였음 → 25 mm 더 가서 다시
+          hMin = hMax = hm;  // 자석 근처였음 → 25 mm 더 가서 다시
           moveRel(AX_RAIL, 25.0f, cfg[K_rail_home_v]);
         }
         return 0;
@@ -785,21 +826,36 @@ struct Machine {
         // 들어감 · 나감을 같은 문턱(hall_on)에서 재야 가운데가 치우치지 않는다. hall_off는 '완전히 지나감' 확인용
         if (!hInWin) {
           if (dev > cfg[K_hall_on]) {
-            hInWin = true;
-            hOutSet = false;
-            hIn = lagPos(AX_RAIL);
+            if (hOnN++ == 0) hOnPos = lagPos(AX_RAIL);   // 자리는 처음 넘은 순간
+            if (hOnN >= HALL_PERSIST) {
+              hInWin = true;
+              hOutSet = false;
+              hIn = hOnPos;
+              hOnN = hOffN = hBackN = 0;
+            }
+          } else {
+            hOnN = 0;
           }
         } else if (dev >= cfg[K_hall_on]) {
-          hOutSet = false;
-        } else if (!hOutSet) {
-          hOutSet = true;
-          hOut = lagPos(AX_RAIL);
+          if (++hBackN >= HALL_PERSIST) hOutSet = false;   // 끝자락의 튐 한 번으로 나간 자리를 지우지 않는다
+        } else {
+          hBackN = 0;
+          if (!hOutSet) {
+            hOutSet = true;
+            hOut = lagPos(AX_RAIL);
+          }
         }
-        if (hInWin && dev < cfg[K_hall_off]) {
+        if (hInWin) hOffN = dev < cfg[K_hall_off] ? hOffN + 1 : 0;
+        if (hInWin && hOffN >= HALL_PERSIST) {
           if (!hOutSet) hOut = lagPos(AX_RAIL);
-          halt(AX_RAIL);
           float w = (hOut - hIn) / SPU_RAIL;
-          if (w < 1.0f || w > 40.0f) {
+          if (w < 1.0f) {                 // 좁은 튐 (잡음) — 자석이 아니니 무시하고 계속 찾는다 (12/8)
+            hInWin = false;
+            hOnN = hOffN = 0;
+            return 0;
+          }
+          halt(AX_RAIL);
+          if (w > 40.0f) {
             snprintf(hWhy, sizeof(hWhy), "rail HALL (자석 구간 %.1f mm가 이상함)", w);
             return -1;
           }
@@ -835,6 +891,7 @@ struct Machine {
         railTrimOn = false;
         homed[AX_RAIL] = true;
         hallIn = true;
+        hallOnN = hallOffN = 0;
         hallExitPos = hCenter;
         hallLastLap = 0;
         hallLastErr = 0;
@@ -1456,6 +1513,7 @@ struct Machine {
     float dt = fminf(el * 1e-6f, 0.01f);
     inputsTick();
     hallRaw = hal_hall();
+    hallMed = hallMedian(hallRaw);
     jobsTick();
     hallTrack();
     planMotion(dt);

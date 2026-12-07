@@ -12,6 +12,8 @@
 
 #include "../ampt3/machine.h"
 
+static const double LAP = RAIL_LAP_MM, CELL = RAIL_LAP_MM / 8.0;  // 한 바퀴 · 칸 (12/8 실측 444 · 55.5)
+
 static Machine* M = nullptr;
 static bool verbose = false;
 static int failures = 0, checks = 0;
@@ -35,8 +37,12 @@ struct World {
   uint32_t firstStep[NAX] = {0, 0, 0, 0, 0}, lastStep[NAX] = {0, 0, 0, 0, 0};
   // 홀
   double hallAt = 300.0;  // 자석이 센서 위에 오는 레일 위치 (mm)
+  double beltLap = 0;     // 실제 벨트 한 바퀴 mm (0 = 펌웨어 RAIL_LAP_MM과 같음). 12/8 기계는 펌웨어 448 · 벨트 444였음
   bool magnet = true;
   double hallBias = 0;     // 잡음 한 번 (ADC)
+  double hallAmp = 420.0;  // 자석 꼭대기 (12/7 책상 5 mm: 458, 12/8 기계: +60)
+  int spikeEvery = 0, spikeLen = 0;  // 모터 잡음 흉내: spikeEvery ms마다 spikeLen ms 동안 spikeAmp
+  double spikeAmp = 0;
   // 로드셀 · 앰플
   double lcPeriod = 12.5, lcNext = 0;
   bool lcReady = false, lcDead = false;
@@ -94,9 +100,10 @@ bool hal_switch(int k) {
 int hal_hall() {
   double v = 2130;
   if (W.magnet) {
-    double d = remainder(W.mm(AX_RAIL) - W.hallAt, 448.0);
-    v += 420.0 * exp(-d * d / 18.0);
+    double d = remainder(W.mm(AX_RAIL) - W.hallAt, W.beltLap > 0 ? W.beltLap : LAP);
+    v += W.hallAmp * exp(-d * d / 18.0);
   }
+  if (W.spikeEvery && (int)(W.ms % W.spikeEvery) < W.spikeLen) v += W.spikeAmp;
   return (int)lround(v + W.hallBias + 6.0 * W.rnd());
 }
 bool hal_lc_ready() { return W.lcStuck || W.lcReady; }
@@ -404,7 +411,7 @@ static void t_home() {
   check(near(W.mm(AX_X), 1.0, 0.03), "X = 후퇴 자리 1.0", num(W.mm(AX_X)));
   check(near(W.mm(AX_Z), 34.5, 0.03), "Z = 10 mL 높이 34.5", num(W.mm(AX_Z)));
   check(near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "클램프 = 쉬는 자리 6.2 (스위치 안 눌림)", num(W.mm(AX_CL)));
-  double d = remainder(W.mm(AX_RAIL) - W.hallAt, 448.0);
+  double d = remainder(W.mm(AX_RAIL) - W.hallAt, LAP);
   check(fabs(d) < 0.1, "레일 = 자석 가운데 (요람 0 = k3)", num(d));
   check(W.firstStep[AX_X] < W.firstStep[AX_CL] && W.firstStep[AX_CL] < W.firstStep[AX_Z] &&
             W.firstStep[AX_Z] < W.firstStep[AX_RAIL],
@@ -493,14 +500,14 @@ static void t_rail() {
   printf("     1칸 %.2f s\n", t1 / 1000.0);
   size_t from = W.out.size();
   for (int i = 0; i < 7; i++) r = send("RAIL 1");
-  check(starts(r, "OK RAIL CELL=8") && near(W.mm(AX_RAIL) - p0, 448.0, 0.15), "8칸 = 448 mm", num(W.mm(AX_RAIL) - p0));
+  check(starts(r, "OK RAIL CELL=8") && near(W.mm(AX_RAIL) - p0, LAP, 0.15), "8칸 = 한 바퀴", num(W.mm(AX_RAIL) - p0));
   std::string ev = lastWith("EV HALL ERR", from);
   check(!ev.empty() && fabs(field(ev, "ERR")) < 0.3, "한 바퀴마다 EV HALL (오차 작음)", ev);
   t0 = W.ms;
   for (int i = 0; i < 4; i++) r = send("RAIL 2");
   printf("     2칸 %.2f s\n", (W.ms - t0) / 4000.0);
   for (int i = 0; i < 2; i++) r = send("RAIL 4");
-  check(starts(r, "OK RAIL CELL=24") && near(W.mm(AX_RAIL) - p0, 1344.0, 0.15), "24칸 뒤에도 칸 자리 (밀림 없음)", num(W.mm(AX_RAIL) - p0));
+  check(starts(r, "OK RAIL CELL=24") && near(W.mm(AX_RAIL) - p0, 3 * LAP, 0.15), "24칸 뒤에도 칸 자리 (밀림 없음)", num(W.mm(AX_RAIL) - p0));
   noErrors("오류 없음");
 
   // 0.6 mm 밀림 → 고침
@@ -509,17 +516,17 @@ static void t_rail() {
   for (int i = 0; i < 8; i++) r = send("RAIL 1");
   ev = lastWith("EV HALL ERR", from);
   check(near(field(ev, "ERR"), 0.6, 0.2) && !has(ev, "STOP"), "0.6 mm 밀림 → EV HALL ERR ≈ 0.6, 계속", ev);
-  check(near(W.mm(AX_RAIL) - p0, 448.0 * 4, 0.2), "고친 뒤 실제 자리가 칸에 맞음", num(W.mm(AX_RAIL) - p0 - 448.0 * 4));
+  check(near(W.mm(AX_RAIL) - p0, LAP * 4, 0.2), "고친 뒤 실제 자리가 칸에 맞음", num(W.mm(AX_RAIL) - p0 - LAP * 4));
 
-  // 2 mm 밀림 → 정지
-  W.phys[AX_RAIL] += 2.0 * SPU_RAIL;
+  // 3.5 mm 밀림 → 정지 (hall_tol 2.5 — 벨트 장력으로 바퀴마다 ±0.8 흔들림, 12/8 기계)
+  W.phys[AX_RAIL] += 3.5 * SPU_RAIL;
   from = W.out.size();
   for (int i = 0; i < 8; i++) {
     r = send("RAIL 1");
     if (!starts(r, "OK")) break;
   }
   ev = lastWith("EV HALL ERR", from);
-  check(starts(r, "ERR HALL") && has(ev, "STOP") && near(field(ev, "ERR"), 2.0, 0.3), "2 mm 밀림 → 전부 정지", r + " / " + ev);
+  check(starts(r, "ERR HALL") && has(ev, "STOP") && near(field(ev, "ERR"), 3.5, 0.3), "3.5 mm 밀림 → 전부 정지", r + " / " + ev);
   r = send("STATUS");
   check(has(r, "ST=STOPPED:HALL") && has(r, "HOMED=XZC "), "STOPPED:HALL · 레일 원점 지워짐", r);
   r = send("RAIL 1");
@@ -708,7 +715,7 @@ static void t_review() {
   W.needZ = 0;
   send("RAIL 7 0", 8000);
   from = W.out.size();
-  send("JOG rail 51.3", 8000);  // 자석 가운데 4.7 mm 앞 (홀 ≈ 기준 + 123: 들어감 150 · 나감 100 사이)
+  send("JOG rail " + std::to_string(LAP - 7 * CELL - 4.7), 8000);  // 자석 가운데 4.7 mm 앞 (홀 ≈ 기준 + 123: 들어감 150 · 나감 100 사이)
   run(300);
   check(!M->hallIn, "(준비: 아직 자석 구간 밖)");
   W.hallBias = 60;  // 선 채로 잡음
@@ -730,16 +737,16 @@ static void t_review() {
     send("SET cr_5 0.4");
     send("SET cr_6 -0.3");
     r = send("RAIL 2 0", 8000);
-    check(starts(r, "OK RAIL CELL=2 CRADLE=5") && near(W.mm(AX_RAIL) - p0, 112.0 - 0.4, 0.06), "요람 5가 k0에 올 때 0.4 mm 덜 감", r + " " + num(W.mm(AX_RAIL) - p0));
+    check(starts(r, "OK RAIL CELL=2 CRADLE=5") && near(W.mm(AX_RAIL) - p0, 2 * CELL - 0.4, 0.06), "요람 5가 k0에 올 때 0.4 mm 덜 감", r + " " + num(W.mm(AX_RAIL) - p0));
     r = send("RAIL 1 0", 8000);
-    check(starts(r, "OK RAIL CELL=3 CRADLE=6") && near(W.mm(AX_RAIL) - p0, 168.0 + 0.3, 0.06), "요람 6은 0.3 mm 더 감", r + " " + num(W.mm(AX_RAIL) - p0));
+    check(starts(r, "OK RAIL CELL=3 CRADLE=6") && near(W.mm(AX_RAIL) - p0, 3 * CELL + 0.3, 0.06), "요람 6은 0.3 mm 더 감", r + " " + num(W.mm(AX_RAIL) - p0));
     r = send("RAIL 1 0", 8000);
-    check(starts(r, "OK RAIL CELL=4 CRADLE=7") && near(W.mm(AX_RAIL) - p0, 224.0, 0.06), "보정 없는 요람은 칸 자리 그대로", r + " " + num(W.mm(AX_RAIL) - p0));
+    check(starts(r, "OK RAIL CELL=4 CRADLE=7") && near(W.mm(AX_RAIL) - p0, 4 * CELL, 0.06), "보정 없는 요람은 칸 자리 그대로", r + " " + num(W.mm(AX_RAIL) - p0));
     from = W.out.size();
     r = send("RAIL 6 0", 8000);  // 10칸 = 요람 5가 다시 k0 (자석도 한 번 지나감)
     std::string ev = lastWith("EV HALL", from);
     // 자석을 지나며 홀로 고친 만큼은 1 ms 읽기 간격 (145 mm/s → 0.145 mm) 안에서 흔들림 → 0.2. 그 뒤 요람 보정은 이 자리 기준으로 정확히
-    check(starts(r, "OK RAIL CELL=10 CRADLE=5") && near(W.mm(AX_RAIL) - p0, 560.0 - 0.4, 0.2) && !ev.empty() && fabs(field(ev, "ERR")) < 0.3 && !has(ev, "STOP"),
+    check(starts(r, "OK RAIL CELL=10 CRADLE=5") && near(W.mm(AX_RAIL) - p0, 10 * CELL - 0.4, 0.2) && !ev.empty() && fabs(field(ev, "ERR")) < 0.3 && !has(ev, "STOP"),
           "한 바퀴 뒤에도 같은 자리 · 홀 오차는 그대로 작음", r + " / " + ev + " " + num(W.mm(AX_RAIL) - p0));
     double p10 = W.mm(AX_RAIL);  // 요람 5가 k0 (cr_5 0.4)
     send("SET cr_5 0.9");
@@ -1180,7 +1187,7 @@ static void t_door() {
   r = send("RESUME");
   check(starts(r, "OK RESUME") && W.en[1], "RESUME → EN B 다시 켜짐", r);
   r = send("RAIL 0 0");
-  check(starts(r, "OK RAIL CELL=4") && near(W.mm(AX_RAIL) - p0, 224.0, 0.15), "RAIL 0 = 끊긴 이동을 칸 자리까지 마저", r + " " + num(W.mm(AX_RAIL) - p0));
+  check(starts(r, "OK RAIL CELL=4") && near(W.mm(AX_RAIL) - p0, 4 * CELL, 0.15), "RAIL 0 = 끊긴 이동을 칸 자리까지 마저", r + " " + num(W.mm(AX_RAIL) - p0));
 
   // Z가 움직이던 중 문 열림 → Z 원점 버림
   id = sendAsync("ZSET 1");
@@ -1673,26 +1680,26 @@ static void t_trim() {
   W.needZ = 34.5;
   double p0 = W.mm(AX_RAIL);
   std::string r = send("RAIL 2 0 -3.2");
-  check(starts(r, "OK RAIL CELL=2") && near(field(r, "TRIM"), -3.2, 0.03) && near(W.mm(AX_RAIL) - p0, 112.0 - 3.2, 0.1), "RAIL 2 0 -3.2 = 108.8 mm", r + " " + num(W.mm(AX_RAIL) - p0));
+  check(starts(r, "OK RAIL CELL=2") && near(field(r, "TRIM"), -3.2, 0.03) && near(W.mm(AX_RAIL) - p0, 2 * CELL - 3.2, 0.1), "RAIL 2 0 -3.2 = 두 칸 − 3.2 mm", r + " " + num(W.mm(AX_RAIL) - p0));
   r = send("RAIL 0 0 1.5");
-  check(starts(r, "OK RAIL CELL=2") && near(W.mm(AX_RAIL) - p0, 112.0 + 1.5, 0.1), "RAIL 0 0 1.5 = 같은 칸에서 앞으로 4.7", num(W.mm(AX_RAIL) - p0));
+  check(starts(r, "OK RAIL CELL=2") && near(W.mm(AX_RAIL) - p0, 2 * CELL + 1.5, 0.1), "RAIL 0 0 1.5 = 같은 칸에서 앞으로 4.7", num(W.mm(AX_RAIL) - p0));
   r = send("RAIL 0 0 -2");
-  check(starts(r, "OK") && near(W.mm(AX_RAIL) - p0, 110.0, 0.1), "보정을 줄이면 뒤로", num(W.mm(AX_RAIL) - p0));
+  check(starts(r, "OK") && near(W.mm(AX_RAIL) - p0, 2 * CELL - 2.0, 0.1), "보정을 줄이면 뒤로", num(W.mm(AX_RAIL) - p0));
   r = send("RAIL 0 0");
-  check(starts(r, "OK") && near(W.mm(AX_RAIL) - p0, 110.0, 0.1), "RAIL 0 (보정 안 줌) = 지금 보정 그대로", num(W.mm(AX_RAIL) - p0));
+  check(starts(r, "OK") && near(W.mm(AX_RAIL) - p0, 2 * CELL - 2.0, 0.1), "RAIL 0 (보정 안 줌) = 지금 보정 그대로", num(W.mm(AX_RAIL) - p0));
   r = send("RAIL 1 0");
-  check(starts(r, "OK RAIL CELL=3") && !has(r, "TRIM") && near(W.mm(AX_RAIL) - p0, 168.0, 0.1), "보정 없이 RAIL 1 = 칸 자리로 돌아옴", r);
+  check(starts(r, "OK RAIL CELL=3") && !has(r, "TRIM") && near(W.mm(AX_RAIL) - p0, 3 * CELL, 0.1), "보정 없이 RAIL 1 = 칸 자리로 돌아옴", r);
   r = send("RAIL 1 0 40");
   check(starts(r, "ERR ARG"), "한도 (±28) 밖은 거절", r);
-  check(near(W.mm(AX_RAIL) - p0, 168.0, 0.1), "거절하면 안 움직임", num(W.mm(AX_RAIL) - p0));
+  check(near(W.mm(AX_RAIL) - p0, 3 * CELL, 0.1), "거절하면 안 움직임", num(W.mm(AX_RAIL) - p0));
   // 보정을 준 채 여러 바퀴: 홀 감시가 칸 자리가 아니라 실제 위치로 비교하는지
   size_t from = W.out.size();
   for (int i = 0; i < 12; i++) r = send(i % 2 ? "RAIL 2 0 7.5" : "RAIL 2 0 -9");
-  check(starts(r, "OK RAIL CELL=27") && near(W.mm(AX_RAIL) - p0, 27 * 56.0 + 7.5, 0.15), "보정을 섞어 24칸 — 밀림 없음", num(W.mm(AX_RAIL) - p0 - 27 * 56.0));
+  check(starts(r, "OK RAIL CELL=27") && near(W.mm(AX_RAIL) - p0, 27 * CELL + 7.5, 0.15), "보정을 섞어 24칸 — 밀림 없음", num(W.mm(AX_RAIL) - p0 - 27 * CELL));
   check(lastWith("STOP", from).empty() && !lastWith("EV HALL ERR", from).empty(), "보정 중에도 홀 감시는 정상 (멈춤 없음)", lastWith("EV HALL", from));
   send("SET cr_3 2");
   r = send("RAIL 1 0 0");
-  check(near(W.mm(AX_RAIL) - p0, 28 * 56.0, 0.1), "보정 0을 주면 요람별 보정 cr은 안 씀", num(W.mm(AX_RAIL) - p0 - 28 * 56.0));
+  check(near(W.mm(AX_RAIL) - p0, 28 * CELL, 0.1), "보정 0을 주면 요람별 보정 cr은 안 씀", num(W.mm(AX_RAIL) - p0 - 28 * CELL));
   send("SET cr_3 0");
   // 자석 요람이 홀 센서 위에 있을 때 (HOME 직후 = 칸 0, 한 바퀴마다) 앞뒤로 조금씩 — 오판으로 멈추면 안 된다
   homed();
@@ -1705,10 +1712,10 @@ static void t_trim() {
   check(allOk && near(W.mm(AX_RAIL) - p0, 0.4, 0.1), "자석 위에서 앞뒤로 9번 — 제자리", num(W.mm(AX_RAIL) - p0));
   check(lastWith("STOP", from).empty(), "자석 위에서 앞뒤로 움직여도 홀 감시가 멈추지 않음", lastWith("EV HALL", from));
   r = send("RAIL 8 0 -2", 8000);
-  check(starts(r, "OK RAIL CELL=8") && near(W.mm(AX_RAIL) - p0, 446.0, 0.15), "그 뒤 한 바퀴 − 2 mm (자석을 다시 지남)", r + " " + num(W.mm(AX_RAIL) - p0));
+  check(starts(r, "OK RAIL CELL=8") && near(W.mm(AX_RAIL) - p0, LAP - 2.0, 0.15), "그 뒤 한 바퀴 − 2 mm (자석을 다시 지남)", r + " " + num(W.mm(AX_RAIL) - p0));
   for (const char* c : wig) allOk = allOk && starts(send(c), "OK RAIL");
   r = send("RAIL 8 0 0", 8000);
-  check(allOk && starts(r, "OK RAIL CELL=16") && near(W.mm(AX_RAIL) - p0, 896.0, 0.15), "한 바퀴 뒤 자석 위에서 또 앞뒤로 → 두 바퀴 자리", r + " " + num(W.mm(AX_RAIL) - p0 - 896.0));
+  check(allOk && starts(r, "OK RAIL CELL=16") && near(W.mm(AX_RAIL) - p0, 2 * LAP, 0.15), "한 바퀴 뒤 자석 위에서 또 앞뒤로 → 두 바퀴 자리", r + " " + num(W.mm(AX_RAIL) - p0 - 2 * LAP));
 }
 
 static void t_dry() {
@@ -1801,6 +1808,65 @@ static void t_drift() {
   noErrors("부딪힘 없음");
 }
 
+static void t_hallnoise() {
+  printf("15. 약한 자석 + 모터 잡음 (12/8 기계: 자석 +60, 문턱 35 · 20)\n");
+  freshWorld();
+  calibrate();
+  W.hallAmp = 60;
+  send("SET hall_on 35");
+  send("SET hall_off 20");
+  W.needZ = 34.5;
+  W.spikeEvery = 23;  // 23 ms마다 2 ms 동안 +45 — 문턱을 넘는 짧은 튐
+  W.spikeLen = 2;
+  W.spikeAmp = 45;
+  std::string r = send("HOME", 60000);
+  double off = remainder(W.mm(AX_RAIL) - W.hallAt, LAP);
+  check(starts(r, "OK HOME") && fabs(off) < 0.5, "짧은 튐이 있어도 HOME → 원점 = 자석 가운데", r + " 어긋남 " + num(off));
+  size_t from = W.out.size();
+  for (int i = 0; i < 16; i++) {
+    r = send("RAIL 1");
+    if (!starts(r, "OK")) break;
+  }
+  std::string ev = lastWith("EV HALL ERR", from);
+  check(starts(r, "OK RAIL CELL=16") && lastWith("STOP", from).empty(), "두 바퀴 돌아도 홀 감시가 잘못 멈추지 않음", r);
+  check(!ev.empty() && fabs(field(ev, "ERR")) < 0.5, "바퀴마다 EV HALL, 오차 작음", ev);
+  W.spikeEvery = 300;  // 6 ms짜리 튐 (연속 확인을 지나감) — 원점 찾기는 1 mm보다 좁은 구간을 무시하고 계속
+  W.spikeLen = 6;
+  W.spikeAmp = 40;
+  r = send("HOME rail", 60000);
+  off = remainder(W.mm(AX_RAIL) - W.hallAt, LAP);
+  check(starts(r, "OK HOME") && fabs(off) < 0.5, "6 ms 튐도 원점 찾기는 무시하고 자석을 찾음", r + " 어긋남 " + num(off));
+  W.spikeEvery = 0;
+  W.hallAmp = 420;
+  noErrors("부딪힘 없음");
+}
+
+// 12/8 기계: 펌웨어는 한 바퀴 448로 알았는데 벨트는 444 → 원점 뒤 첫 바퀴에 자석이 4 mm 일찍 와 ERR HALL (HALLERR +4.6 · +3.3).
+// 같은 어긋남을 가짜 기계로 만들어 부호 · 크기가 기계와 같은지, 허용 오차 안의 차이는 바퀴마다 고치며 계속 도는지 본다
+static void t_beltlap() {
+  printf("16. 벨트 한 바퀴가 펌웨어와 다를 때 (12/8 기계 4 mm)\n");
+  freshWorld();
+  calibrate();
+  W.needZ = 34.5;
+  W.beltLap = LAP - 4.0;
+  std::string r = send("HOME", 60000);
+  check(starts(r, "OK HOME"), "HOME", r);
+  size_t from = W.out.size();
+  r = send("RAIL 8", 30000);
+  std::string ev = lastWith("EV HALL ERR", from);
+  check(starts(r, "ERR HALL") && has(ev, "STOP") && near(field(ev, "ERR"), 4.0, 0.4), "벨트가 4 mm 짧으면 첫 바퀴에 +4 (기계와 같은 부호)로 멈춤", r + " / " + ev);
+  send("RESUME");
+  W.beltLap = LAP - 1.5;
+  r = send("HOME rail", 60000);
+  from = W.out.size();
+  for (int i = 0; i < 3 && starts(r, "OK"); i++) r = send("RAIL 8", 30000);
+  ev = lastWith("EV HALL ERR", from);
+  check(starts(r, "OK RAIL CELL=24") && lastWith("STOP", from).empty() && near(field(ev, "ERR"), 1.5, 0.4),
+        "1.5 mm 차이는 허용 오차(2.5) 안 — 바퀴마다 고치며 세 바퀴", r + " / " + ev);
+  W.beltLap = 0;
+  noErrors("부딪힘 없음");
+}
+
 int main(int argc, char** argv) {
   verbose = argc > 1 && !strcmp(argv[1], "-v");
   t_boot();
@@ -1820,6 +1886,8 @@ int main(int argc, char** argv) {
   t_drift();
   t_trim();
   t_dry();
+  t_hallnoise();
+  t_beltlap();
   printf(failures ? "\n%d / %d 실패\n" : "\n모두 통과 (%d / %d)\n", failures ? failures : checks, checks);
   return failures ? 1 : 0;
 }

@@ -49,7 +49,8 @@ def parse() -> dict:
         sys.exit(f"config.h의 주석 블록이 {group + 1}개 — GROUPS({len(GROUPS)}개)를 맞춰 고칠 것")
     fw = re.search(r'#define FW_NAME "(\w+)"', text).group(1)
     ver = re.search(r'#define FW_VERSION "([\w.]+)"', text).group(1)
-    return {"fw": fw, "version": ver, "rows": rows}
+    lap = float(re.search(r"#define RAIL_LAP_MM ([\d.]+)f?", text).group(1))
+    return {"fw": fw, "version": ver, "lap": lap, "rows": rows}
 
 
 def render(data: dict) -> str:
@@ -57,6 +58,7 @@ def render(data: dict) -> str:
     return (
         "// tools/config_json.py가 firmware/ampt3/config.h에서 만든 파일 — 손으로 고치지 않는다.\n"
         f"export const FW = {json.dumps({'name': data['fw'], 'version': data['version']})};\n"
+        f"export const RAIL = {json.dumps({'lap': data['lap'], 'cell': data['lap'] / 8})};  // 레일 한 바퀴 · 칸 mm (RAIL_LAP_MM)\n"
         f"export const CONFIG = [\n{rows},\n];\n"
     )
 

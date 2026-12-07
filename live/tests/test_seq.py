@@ -10,7 +10,7 @@ from live import config as L
 from live.pico import PicoLink
 from live.seq import Sequencer
 
-from .fake_machine import FakeAmpt, World
+from .fake_machine import K6, FakeAmpt, World
 
 
 class Hub:
@@ -117,7 +117,7 @@ def test_continuous_four_uneven_cradles(rig):
     assert not r.w.crashes
     assert r.seq.n_ok == 4 and "4개" in r.seq.text
     assert not r.fake.fast                                                 # 끝나면 빠른 모드를 끈다
-    assert r.w.b <= 448 + 112 + 60                                         # 한 바퀴 남짓
+    assert r.w.b <= L.RAIL_LAP_MM + 2 * L.RAIL_CELL_MM + 60                                         # 한 바퀴 남짓
 
 
 def test_all_eight_slots_scanned_with_empty_and_opened(rig):
@@ -213,7 +213,7 @@ def test_short_press_in_cont_rotates_four_cells(rig):
     r = rig(FOUR)
     r.home()
     r.go("short")
-    assert abs(r.w.b - 224.0) < 0.01 and not r.w.breaks
+    assert abs(r.w.b - 4 * L.RAIL_CELL_MM) < 0.01 and not r.w.breaks
 
 
 def test_pico_reboot_goes_back_to_unhomed(rig):
@@ -354,7 +354,7 @@ def test_reference_point_and_distance_from_pico(rig):
     """사진 판정의 shift_mm은 틀린 기준 (사진 가운데) — Pico에 저장한 cam_ref · cam_dir · k6_k0으로 맞춘다."""
     r = rig(FOUR)
     r.w.cam = {"ref": 41.3, "dir": -1}
-    r.w.k0 = -280.0 + 113.6                                    # 실제 정렬 자리 → 파단 자리 (live/config 112와 다름)
+    r.w.k0 = K6 + 113.6                                    # 실제 정렬 자리 → 파단 자리 (live/config 111과 다름)
     r.fake.cfg.update(cam_ref=41.3, cam_dir=-1, k6_k0=113.6)
     r.home()
     r.go("long", timeout=30)

@@ -8,7 +8,7 @@
 #include <math.h>
 
 #define FW_NAME "ampt3"
-#define FW_VERSION "0.2"
+#define FW_VERSION "0.2.2"
 
 // ───────────── 핀 (③ E-6 · ③-B 5절) ─────────────
 #define PIN_UART_TX 0   // → Pi 10번 (RXD)
@@ -34,8 +34,10 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
 #define SPU_CL 800.0f       // 1/4, M6 피치 1 (조 하나 기준)
 #define SPU_RAIL 26.666667f // 1/16, GT2 60T (120 mm/바퀴)
 #define SPU_ROT 4.4444444f  // 스텝/° — 1/8, 직결
-#define RAIL_STEPS_PER_CELL (4480.0 / 3.0)  // 56 mm. 칸 번호에서 늘 다시 계산 (더해 가면 8칸에 2.7 스텝 밀림)
-#define RAIL_LAP_MM 448.0f
+// 한 바퀴 = 실측 444 mm (12/8 기계: 원점 뒤 바퀴마다 자석이 4.0 mm 일찍 옴, 15 · 40 mm/s 네 바퀴 평균 — 설계 448은 토막 벨트를 이은 길이가 달라 안 맞음).
+// 칸 = 한 바퀴 / 8 = 55.5 mm. 요람마다 다른 자리는 카메라 보정(Pi) · cr_n이 맞춘다. 칸 번호에서 늘 다시 계산 (더해 가면 밀림)
+#define RAIL_LAP_MM 444.0f
+#define RAIL_STEPS_PER_CELL (RAIL_LAP_MM / 8.0 * 26.666666666666668)  // 1480 스텝 = 55.5 mm
 #define TICK_US 25          // 스텝 발생기 40 kHz
 #define MAX_STEP_HZ 8000.0f // 한 펄스 사이 최소 5틱 (Z · 순환 · 회전)
 #define MAX_HZ_X 13333.333f // X는 3틱 = 16.7 mm/s (1/32 · 리드 8이라 모터는 125 rpm — 12/8 빠른 모드, 박도울)
@@ -103,7 +105,7 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
   X(rail_home_slow, 5, 1, 30, 1, "원점에 마지막으로 다가가는 속도 mm/s") \
   X(hall_on, 150, 20, 1500, 1, "홀: 기준에서 이만큼 벗어나면 자석 (ADC) [가정: 5 mm에서 약 400]") \
   X(hall_off, 100, 10, 1500, 1, "홀: 이 아래로 돌아오면 자석 지나감 (ADC)") \
-  X(hall_tol, 1.0f, 0.1f, 5, 1, "k3 통과 때 허용 오차 mm — 넘으면 전부 정지") \
+  X(hall_tol, 2.5f, 0.1f, 5, 1, "k3 통과 때 허용 오차 mm — 넘으면 전부 정지") \
   /* 요람별 보정 (벨트 토막이 30 · 29이빨이라 요람 간격이 56.8 · 54.8로 섞인다). 요람 n = 요람 0(자석) 바로 뒤에서 n번째로 따라오는 요람.
      cam_ref · cam_dir · k6_k0은 펌웨어는 안 쓰고 Pi 순서 프로그램이 읽는다 (관리자 웹 '앰플 기준점'에서 정해 저장, 12/8 D-131) */ \
   X(cr_1, 0, -5, 5, 1, "요람 1 보정 mm (+ = 지나침)") \
@@ -152,6 +154,7 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
 #define SW_DEBOUNCE_MS 3
 #define POS_TOL 0.05f        // 자리 비교 여유 (mm)
 #define HALL_FLAT 60         // 25 mm를 가는 동안 홀 값이 이보다 덜 변하면 자석 없는 구간 (ADC)
+#define HALL_PERSIST 4       // 홀: 문턱을 이만큼 연속 (루프 ≈ 2 ms) 넘어야 들어감 · 내려가야 나감. 자리는 처음 넘은 순간 (12/8 기계: 자석 +60인데 모터 잡음 한 번이 문턱 35를 넘어 원점이 엉뚱한 데 잡힘)
 #define TARE_SAMPLES 8       // 밀기 직전 영점 샘플 수
 #define LC_SATURATED 8300000 // HX711 끝값
 #define LC_MIN_PERIOD_MS 5       // HX711은 10 · 80 Hz (12.5 ms). 이보다 빨리 오면 고장으로 센다

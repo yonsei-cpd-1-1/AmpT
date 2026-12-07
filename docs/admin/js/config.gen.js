@@ -1,5 +1,6 @@
 // tools/config_json.py가 firmware/ampt3/config.h에서 만든 파일 — 손으로 고치지 않는다.
-export const FW = {"name": "ampt3", "version": "0.2"};
+export const FW = {"name": "ampt3", "version": "0.2.2"};
+export const RAIL = {"lap": 444.0, "cell": 55.5};  // 레일 한 바퀴 · 칸 mm (RAIL_LAP_MM)
 export const CONFIG = [
   {"name": "dir_x", "def": null, "lo": 0, "hi": 1, "keep": true, "group": "dir", "desc": "X 방향 뒤집기 (+ = 앰플 쪽)"},
   {"name": "dir_z", "def": null, "lo": 0, "hi": 1, "keep": true, "group": "dir", "desc": "Z 방향 뒤집기 (+ = 위)"},
@@ -53,7 +54,7 @@ export const CONFIG = [
   {"name": "rail_home_slow", "def": 5, "lo": 1, "hi": 30, "keep": true, "group": "rail", "desc": "원점에 마지막으로 다가가는 속도 mm/s"},
   {"name": "hall_on", "def": 150, "lo": 20, "hi": 1500, "keep": true, "group": "rail", "desc": "홀: 기준에서 이만큼 벗어나면 자석 (ADC) [가정: 5 mm에서 약 400]"},
   {"name": "hall_off", "def": 100, "lo": 10, "hi": 1500, "keep": true, "group": "rail", "desc": "홀: 이 아래로 돌아오면 자석 지나감 (ADC)"},
-  {"name": "hall_tol", "def": 1, "lo": 0.1, "hi": 5, "keep": true, "group": "rail", "desc": "k3 통과 때 허용 오차 mm — 넘으면 전부 정지"},
+  {"name": "hall_tol", "def": 2.5, "lo": 0.1, "hi": 5, "keep": true, "group": "rail", "desc": "k3 통과 때 허용 오차 mm — 넘으면 전부 정지"},
   {"name": "cr_1", "def": 0, "lo": -5, "hi": 5, "keep": true, "group": "cradle", "desc": "요람 1 보정 mm (+ = 지나침)"},
   {"name": "cr_2", "def": 0, "lo": -5, "hi": 5, "keep": true, "group": "cradle", "desc": "요람 2 보정 mm (+ = 지나침)"},
   {"name": "cr_3", "def": 0, "lo": -5, "hi": 5, "keep": true, "group": "cradle", "desc": "요람 3 보정 mm (+ = 지나침)"},

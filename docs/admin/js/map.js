@@ -2,6 +2,7 @@
 // 칸 번호: 깨는 자리 = k0 (왼쪽 끝), 벨트는 뒷줄에서 오른쪽 → 왼쪽 (k6 → k7 → k0), 앞줄에서 왼쪽 → 오른쪽 (k0 → k1 → … → k4).
 
 import { s } from './ui.js';
+import { RAIL } from './config.gen.js';
 
 // 벨트 길: 둥근 네모 (x 130~670, y 142~290, 반지름 74). 왼쪽 끝에서 시작해 벨트가 가는 방향으로
 const R = 74, X0 = 204, X1 = 596, CY = 216, YT = 142, YB = 290;
@@ -59,7 +60,7 @@ export function buildMap(svg, onPick) {
     s('rect', { class: 'sh', x: 130, y: YT, width: 540, height: YB - YT, rx: R, fill: 'none', 'stroke-width': 2.2 }),
     s('path', { d: 'M352 118H296', stroke: '#6D8183', 'stroke-width': 1.8, 'marker-end': 'url(#ah)' }),
     s('path', { d: 'M448 314h56', stroke: '#6D8183', 'stroke-width': 1.8, 'marker-end': 'url(#ah)' }),
-    tag(690, 150, 76, '순환 레일', '8칸 · 한 칸 56 mm')));
+    tag(690, 150, 76, '순환 레일', `8칸 · 한 칸 ${RAIL.cell} mm`)));
 
   // 요람 8개 (길 위에서 움직인다)
   const cradles = [];
@@ -119,7 +120,7 @@ export function buildMap(svg, onPick) {
     const rail = st?.rail ?? 0;
     cradles.forEach((c, n) => {
       // 원점 뒤: 요람 n은 (3 + 간 칸 수 − n)번 자리. 원점 전: 어느 요람인지 모른다 → 번호 없이 움직임만
-      const u = homedR ? 3 + rail / 56 - n : n + ((rail / 56) % 1);
+      const u = homedR ? 3 + rail / RAIL.cell - n : n + ((rail / RAIL.cell) % 1);
       const [x, y] = onBelt(u);
       c.g.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
       c.num.style.display = homedR ? '' : 'none';

@@ -1,5 +1,6 @@
 // 시험 5 — 레일 한 바퀴 (가이드/wiring3.html gt-5, docs/protocol3.md 10절)
 import { g, railPrep, PREP_CONFIRM, NOT_MOVING, ODD_NOISE, SAVE_STEP } from './common.js';
+import { RAIL } from '../config.gen.js';
 
 export default {
   id: 't5', title: '시험 5 — 레일 한 바퀴', group: 'todo', live: 'hall',
@@ -23,10 +24,10 @@ export default {
       ] },
       troubles: [NOT_MOVING, ODD_NOISE] },
     { t: '한 바퀴 돌리며 홀 센서 보기',
-      h: '천천히 한 바퀴 (448 mm) 돌립니다 — 약 50초',
-      p: '60 mm씩 일곱 번, 마지막에 28 mm를 갑니다. 자석이 달린 요람이 홀 센서 위를 지날 때 오른쪽 그래프가 한 번 크게 튑니다. 도는 동안 손을 넣지 않고, 걸리면 바로 정지 (Space)를 누릅니다.',
+      h: `천천히 한 바퀴 (${RAIL.lap} mm) 돌립니다 — 약 50초`,
+      p: `60 mm씩 일곱 번, 마지막에 ${RAIL.lap - 420} mm를 갑니다. 자석이 달린 요람이 홀 센서 위를 지날 때 오른쪽 그래프가 한 번 크게 튑니다. 도는 동안 손을 넣지 않고, 걸리면 바로 정지 (Space)를 누릅니다.`,
       acts: [{ label: '한 바퀴 돌리기', pri: true, hall: true,
-        cmds: () => ['HALL on', ...Array(7).fill('JOG rail 60 10'), 'JOG rail 28 10', 'HALL off'],
+        cmds: () => ['HALL on', ...Array(7).fill('JOG rail 60 10'), `JOG rail ${RAIL.lap - 420} 10`, 'HALL off'],
         after: (c) => { c.v.hall_peak = c.hall.peak; c.v.hall_count = c.hall.count; c.v.hall_flip = c.hall.flipped; } }],
       note: (c) => (c.v.hall_peak == null ? '' : Math.abs(c.v.hall_peak) < (c.cfg.hall_on ?? 150)
         ? `튄 크기가 ${c.v.hall_peak}로 기준 (${g(c.cfg.hall_on ?? 150)})보다 작습니다. 자석 요람이 센서 위를 지났는지 보고, 지났는데도 작으면 펌웨어 담당에게 알립니다 (자석으로 보는 크기를 낮춰야 함).`

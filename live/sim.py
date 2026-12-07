@@ -34,7 +34,7 @@ _STATUS = re.compile(rb"^#(\d+)\s+STATUS\s*$", re.I)
 CL = {"1ml": 1.5, "2ml": 2.3, "5ml": 4.6}
 Z = {"1ml": 1.0, "2ml": 12.0, "5ml": 19.5}
 X_TOUCH = {"1ml": 11.4, "2ml": 11.7, "5ml": 11.5}
-X_PARK, X_END, CL_REST, CL_OPEN, CELL_MM = 1.0, 16.0, 6.2, 10.4, 56.0
+X_PARK, X_END, CL_REST, CL_OPEN, CELL_MM = 1.0, 16.0, 6.2, 10.4, L.RAIL_CELL_MM
 
 
 class FakePico:

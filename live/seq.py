@@ -20,10 +20,10 @@
 기준점 (사진 속 '정렬 자리에 정확히 선 앰플'의 가로 자리) · 방향 · k6_k0은 관리자 웹 '앰플 기준점'에서 정해
 Pico에 저장한다 (`GET cam_ref` · `cam_dir` · `k6_k0`, D-131). 빈칸이면 vision/v3/config.py · live/config.py 값.
 
-레일 위치는 '칸 × 56 + 보정 mm'으로 Pico에 보낸다 (`RAIL <칸> <크기> <보정>`, 펌웨어 0.2).
+레일 위치는 '칸 × 55.5 + 보정 mm'으로 Pico에 보낸다 (`RAIL <칸> <크기> <보정>`, 펌웨어 0.2).
 펌웨어 0.1이면 보정을 못 보내므로 칸 자리로만 간다 (사진은 빈 · 크기 · 점만 쓴다).
 칸 번호: 자석 요람 = 0, 그 뒤를 따라오는 칸이 1 … 7. 레일 위치 b mm일 때 n번 칸은
-  정렬 자리에  b ≡ 56 (n + 3),  파단 자리에  b ≡ 56 (n + 5)   (mod 448)  − 그 요람의 어긋남 (+ = 칸 자리보다 앞에 달림)
+  정렬 자리에  b ≡ 55.5 (n + 3),  파단 자리에  b ≡ 55.5 (n + 5)   (mod 444, 펌웨어 0.2.2 — config.RAIL_LAP_MM)  − 그 요람의 어긋남 (+ = 칸 자리보다 앞에 달림)
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from .pico import PicoGone
 
 log = logging.getLogger("live.seq")
 
-CELL, LAP = 56.0, 448.0
+CELL, LAP = L.RAIL_CELL_MM, L.RAIL_LAP_MM
 RANK = {"0": 0, "1": 1, "2": 2, "5": 3, "10": 4}
 SIZE = {"1ml": "1", "2ml": "2", "5ml": "5", "10ml": "10"}
 MODE_KO = {"cont": "연속", "single": "단발"}

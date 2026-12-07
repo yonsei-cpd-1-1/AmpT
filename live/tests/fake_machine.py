@@ -1,6 +1,6 @@
 """순서 프로그램 시험용 가짜 기계 — Pico (ampt3 0.2의 답 모양)와 요람 · 앰플 · 카메라를 한데 묶은 것.
 
-레일 위치 b mm일 때 m번 칸 요람의 앰플은 트랙에서  b − 56 m + off  에 있다 (요람 0이 k3 = 0, 파단 k0 = −168, 정렬 k6 = −280).
+레일 위치 b mm일 때 m번 칸 요람의 앰플은 트랙에서  b − 칸 m + off  에 있다 (칸 = config.RAIL_CELL_MM, 요람 0이 k3 = 0, 파단 k0 = −3칸, 정렬 k6 = −5칸).
 시간은 실제로 조금만 흘린다 (움직임마다 수 ms) — 버튼으로 끊는 시험을 하려고.
 """
 
@@ -14,8 +14,11 @@ import threading
 import time
 from types import SimpleNamespace
 
+from live import config as L
+
 RANK = {"0": 0, "1": 1, "2": 2, "5": 3, "10": 4}
-K0, K6, LAP = -168.0, -280.0, 448.0
+CELL, LAP = L.RAIL_CELL_MM, L.RAIL_LAP_MM
+K0, K6 = -3 * CELL, -5 * CELL
 
 
 def wrap(x: float) -> float:
@@ -23,7 +26,7 @@ def wrap(x: float) -> float:
 
 
 class World:
-    def __init__(self, cradles: dict[int, dict], seed: int = 1, k6_k0: float = 112.0, cam: dict | None = None):
+    def __init__(self, cradles: dict[int, dict], seed: int = 1, k6_k0: float = 2 * CELL, cam: dict | None = None):
         """cradles: 칸 → {"off": mm, "size": "1ml"|None, "state": "new"|"opened", "ang": 점 각도 °}.
         k6_k0 = 실제 정렬 자리 → 파단 자리 거리. cam = {"ref": 사진 속 기준점 mm, "dir": ±1} — 주면 판정이 cx_mm을 내고
         shift_mm은 엉뚱한 기준 (사진 가운데)으로 낸다 (Pico에 저장한 기준점을 쓰는지 보려고)."""
@@ -41,7 +44,7 @@ class World:
 
     def at(self, m: int, station: float) -> float:
         """m번 칸 앰플이 station에서 얼마나 지나가 있는지 (+ = 앞)."""
-        return wrap(self.b - 56.0 * m + self.c[m]["off"] - station)
+        return wrap(self.b - CELL * m + self.c[m]["off"] - station)
 
     def nearest(self, station: float):
         m = min(self.c, key=lambda k: abs(self.at(k, station)))
@@ -247,7 +250,7 @@ class FakeAmpt:
                 self.trim = float(v[3])
             elif n > 0:
                 self.trim = 0.0
-            target, b0 = self.cell * 56.0 + self.trim, w.b
+            target, b0 = self.cell * CELL + self.trim, w.b
             steps = max(1, int(abs(target - b0) / 6.0))
             for i in range(1, steps + 1):
                 if not self._sleep(1):
