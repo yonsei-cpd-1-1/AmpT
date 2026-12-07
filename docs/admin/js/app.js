@@ -75,7 +75,7 @@ function paint() {
 
   setClass(document.body, 'sim', !!(pico.sim && pico.transport));      // 연습 모드 (LIVE 탭: 가짜 기계면 정지 버튼을 안 띄운다)
   const modes = [];
-  if (pico.sim && pico.transport) modes.push('연습 모드 — 가짜 기계입니다. 실제로는 아무것도 움직이지 않습니다');
+  // 연습 모드는 위에 띠를 띄우지 않는다 — 왼쪽 아래 연결 표시 (주황 점 '연습 모드')로만 알린다
   if (live) {
     const w = [];
     if (st.warn.includes('DOOR_IGNORE')) w.push('앞문');
