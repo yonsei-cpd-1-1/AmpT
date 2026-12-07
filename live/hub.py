@@ -42,7 +42,7 @@ class Hub:
         self.snap: dict[str, dict] = {}                 # 종류 → 최신 메시지
         self.jpeg: dict[str, tuple] = {}                # 등급 → (meta, jpeg)
         self._want: frozenset[str] = frozenset()
-        self._http_until = 0.0                          # /frame.jpg를 누가 받아 가는 동안
+        self._http_until: dict[str, float] = {}         # /frame.jpg를 누가 받아 가는 동안 (등급마다)
         self.sent_frames = 0
 
     # ----- 시각 -----
@@ -61,9 +61,9 @@ class Hub:
 
     def wanted(self) -> frozenset[str]:
         """지금 만들어야 하는 영상 등급. 보는 화면이 없으면 비어 있다 (프리뷰가 쉰다)."""
-        if time.monotonic() < self._http_until:
-            return self._want | {"mid"}
-        return self._want
+        now = time.monotonic()
+        extra = {t for t, until in self._http_until.items() if now < until}
+        return self._want | extra if extra else self._want
 
     def _call(self, fn, *a):
         try:
@@ -94,9 +94,11 @@ class Hub:
                 c.frame = pkt
                 c.wake.set()
 
-    def http_frame(self):
-        """/frame.jpg — 웹소켓이 안 통하는 망에서 받아 가는 최신 사진."""
-        self._http_until = time.monotonic() + 3.0
+    def http_frame(self, tier: str = "mid"):
+        """/frame.jpg — 웹소켓이 안 통하는 망에서 받아 가는 최신 사진. full = 자르지 않은 전체 (관리자 웹 '앰플 기준점')."""
+        self._http_until[tier] = time.monotonic() + 3.0
+        if tier == "full":
+            return self.jpeg.get("full")
         return self.jpeg.get("mid") or self.jpeg.get("hi")
 
     def hello(self) -> dict:

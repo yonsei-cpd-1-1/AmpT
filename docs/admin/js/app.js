@@ -82,6 +82,7 @@ function paint() {
     if (st.warn.includes('LOCK_IGNORE')) w.push('축 사이 안전장치');
     if (w.length) modes.push(`책상 시험 모드 — ${w.join(' · ')}${w.length > 1 ? '를' : '을'} 끈 상태`);
     if (st.warn.includes('JOG_FREE')) modes.push('돌리기 한도를 푼 상태');
+    if (st.warn.includes('FAST')) modes.push('빠른 모드 — 연속 동작용 (끄면 클램프가 쉬는 자리로)');
     if (st.warn.includes('LC_STUCK')) modes.push('힘 센서 값이 굳음 — 로드셀 선 확인');
   }
   const box = $('h-modes'), key = modes.join('|');

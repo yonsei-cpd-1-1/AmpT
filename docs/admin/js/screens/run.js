@@ -1,5 +1,6 @@
 // 연속 동작 — 한 칸 보내고 (RAIL 1 <크기>) 깨기 (BREAK <크기>)를 되풀이한다. 점 정렬 (카메라)은 없다.
 // 발표 시연의 순서 프로그램 (Pi, live/)과는 별개다. 이 화면은 시험 9 (연속)와 빈 요람으로 한 바퀴 돌려 보는 데 쓴다.
+// '빠르게' = 펌웨어 빠른 모드 (SET fast 1, protocol3 7절): 시작할 때 켜고 끝 · 그만하기에서 끈다 (끄면 클램프가 쉬는 자리로).
 
 import { h, trim, toast, confirmBox } from '../ui.js';
 import { pico, S, go, run, confirmHome } from '../state.js';
@@ -10,7 +11,8 @@ import { setResult } from '../results.js';
 const INTERRUPTED = new Set(['STOP', 'DOOR', 'HALL']);
 
 export function mountRun(root) {
-  const J = { state: 'idle', size: 1, want: 6, dry: false, n: 0, ok: 0, rows: [], empty: new Set(), soft: false, redo: false, prepared: false, cur: null, err: null };
+  const J = { state: 'idle', size: 1, want: 6, dry: false, n: 0, ok: 0, rows: [], empty: new Set(), soft: false, redo: false, prepared: false, cur: null, err: null,
+    fast: localStorage.getItem('ampt.run.fast') === '1', busyMs: 0, timed: 0 };
   try { for (const [n, s] of Object.entries(JSON.parse(localStorage.getItem('ampt.test.t6') || '{}').v?.cr ?? {})) if (s === 'empty') J.empty.add(Number(n)); } catch { /* 시험 6을 안 했으면 빈 칸 표시 없이 시작 */ }
   const busy = () => J.state === 'running';
   const atK0 = () => { const s = pico.status; return s && s.homed.includes('R') && s.cell != null ? (((3 + s.cell) % 8) + 8) % 8 : null; };
@@ -32,9 +34,26 @@ export function mountRun(root) {
     return r;
   }
 
+  const fastOn = () => J.fast && !J.dry;
+  const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  async function fastOff() {                     // 끄면 펌웨어가 클램프를 쉬는 자리로 돌린다 (약 0.5초)
+    if (!pico.status?.warn.includes('FAST') && !J.fastSet) return;
+    J.fastSet = false;
+    await run('SET fast 0', { silent: true });
+    await wait(1500);
+  }
   async function loop() {
     J.state = 'running'; J.soft = false; J.err = null; paint();
     if (!J.prepared) {
+      if (fastOn()) {
+        const r = await run('SET fast 1', { silent: true });
+        if (!r.ok) {
+          halt(r, 'SET fast 1');
+          if (r.code === 'ARG') { J.err.x = { title: '기계의 펌웨어에 빠른 모드가 없습니다', hint: '펌웨어 화면에서 새 펌웨어 (0.2)를 굽거나, \'빠르게\'를 끄고 시작합니다.', fix: {} }; paint(); }
+          return;
+        }
+        J.fastSet = true;
+      } else await fastOff();                      // 전에 켜 둔 채면 끄고 시작 (클램프가 쉬는 자리로 간 뒤)
       for (const c of J.dry ? [`ZSET ${J.size}`] : [`ZSET ${J.size}`, `SERVO ${J.size}`]) if (!(await send(c))) return;
       J.prepared = true;
     }
@@ -42,6 +61,7 @@ export function mountRun(root) {
     while (J.n < J.want) {
       if (J.soft) { J.state = 'paused'; paint(); return; }
       const railCmd = `RAIL ${J.redo ? 0 : 1} ${J.size}`;
+      const t1 = performance.now();
       const r = await run(railCmd, { silent: true });
       if (!r.ok) { J.redo = J.redo || INTERRUPTED.has(r.code) || r.timeout || r.lost; halt(r, railCmd); return; }
       J.redo = false;
@@ -59,11 +79,13 @@ export function mountRun(root) {
       paint();
       const b = await run(`BREAK ${J.size}`, { silent: true });
       J.n += 1;
-      if (b.ok) { J.ok += 1; row(n, 'ok', b); paint(); } else { row(n, 'fail', b); halt(b, `BREAK ${J.size}`); return; }
+      if (b.ok) { J.ok += 1; J.busyMs += performance.now() - t1; J.timed += 1; row(n, 'ok', b); paint(); } else { row(n, 'fail', b); halt(b, `BREAK ${J.size}`); return; }
     }
+    if (fastOn()) await fastOff();
     J.state = 'done';
     const fails = J.rows.filter((x) => x.kind === 'fail').map((x) => x.n);
-    const text = J.dry ? `연속 (깨지 않고 레일만): ${J.n}칸 돎` : `시험 9 연속 ${J.size} mL: ${J.ok} / ${J.n}개 끝까지 밂 · 멈춘 요람 ${fails.length ? fails.join(', ') : '없음'}`;
+    const avg = J.timed ? ` · 한 개 평균 ${(J.busyMs / J.timed / 1000).toFixed(1)}초${J.fast ? ' (빠른 모드)' : ''}` : '';
+    const text = J.dry ? `연속 (깨지 않고 레일만): ${J.n}칸 돎` : `시험 9 연속 ${J.size} mL: ${J.ok} / ${J.n}개 끝까지 밂 · 멈춘 요람 ${fails.length ? fails.join(', ') : '없음'}${avg}`;
     setResult(J.dry ? 't9dry' : 't9', '시험 9 — 연속', text);
     toast({ title: '연속 동작이 끝났습니다', hint: J.dry ? text : `${text}. 깨졌는지는 눈으로 확인합니다.`, ttl: 9000, key: 'rundone' });
     paint();
@@ -78,7 +100,7 @@ export function mountRun(root) {
       ? { title: `깨지 않고 레일만 ${J.want}칸 돌릴까요?`, body: `높이를 ${J.size} mL 자리로 맞춘 뒤 한 칸씩 보냅니다.`, checks: ['레일 주변에 손 · 공구가 없음', `요람에 ${J.size} mL보다 큰 앰플이 없음`], ok: '돌리기' }
       : { title: `${J.size} mL 앰플 ${J.want}개를 연속으로 깰까요?`, body: '한 칸 보내고 깨기를 되풀이합니다. 멈추려면 정지 (Space)를 누릅니다.', checks: ['보안경 · 장갑을 씀, 흡입기를 켬', `요람의 앰플이 모두 ${J.size} mL`, '빈 칸 표시가 실제 요람과 같음', '끌림 표를 잰 크기임', '12 V 플러그 옆에 한 사람'], ok: '시작', danger: true });
     if (!ok) return;
-    Object.assign(J, { n: 0, ok: 0, rows: [], redo: false, prepared: false, err: null });
+    Object.assign(J, { n: 0, ok: 0, rows: [], redo: false, prepared: false, err: null, busyMs: 0, timed: 0 });
     loop();
   }
   function resumeRun() {
@@ -104,6 +126,7 @@ export function mountRun(root) {
         : h('p', { class: 'hint runempty' }, '시작하면 칸마다 결과가 여기에 쌓입니다.'));
 
     const kids = [h('h4', {}, J.dry ? '지나간 칸' : '깬 개수'), h('div', { class: 'big' }, String(J.n), h('small', {}, `/ ${J.want}`))];
+    if (J.timed) kids.push(h('p', { class: 'hint' }, `한 개 평균 ${(J.busyMs / J.timed / 1000).toFixed(1)}초 (보내기 · 깨기)`));
     if (J.state === 'idle' || J.state === 'done') {
       const cnt = h('input', { type: 'number', min: 1, max: 30, step: 1, value: J.want, inputmode: 'numeric' });
       cnt.addEventListener('input', () => { const v = Math.round(Number(cnt.value)); if (v >= 1 && v <= 30) J.want = v; });
@@ -113,6 +136,8 @@ export function mountRun(root) {
         h('div', { class: 'sec' }, J.dry ? '몇 칸 돌릴지' : '몇 개 깰지'),
         h('div', { class: 'inp' }, cnt, h('small', {}, J.dry ? '칸' : '개')),
         h('label', { class: 'switch runsw' }, h('input', { type: 'checkbox', checked: J.dry, onchange: (e) => { J.dry = e.target.checked; if (J.dry) J.want = 8; paint(); } }), h('span', { class: 'tr' }), '깨지 않고 레일만 돌리기'),
+        J.dry ? null : h('label', { class: 'switch runsw' }, h('input', { type: 'checkbox', checked: J.fast, onchange: (e) => { J.fast = e.target.checked; localStorage.setItem('ampt.run.fast', J.fast ? '1' : '0'); paint(); } }), h('span', { class: 'tr' }), '빠르게 (빠른 모드)'),
+        J.dry || !J.fast ? null : h('p', { class: 'hint' }, '영점을 미리 잡고, 클램프가 다 잡을 때 닿게 끝까지 한 번에 밉니다. 깬 뒤 클램프를 바로 벌립니다. 끝나면 클램프가 쉬는 자리로 갑니다.'),
         h('button', { class: 'btn pri wide', onclick: start }, J.state === 'done' ? '다시 시작하기' : J.dry ? '돌리기' : '시작'));
     } else if (J.state === 'running') {
       kids.push(h('p', { class: 'hint' }, J.soft ? '이번 칸이 끝나면 멈춥니다.' : '도는 중입니다. 바로 멈추려면 정지 (Space)를 누릅니다.'),
@@ -124,7 +149,7 @@ export function mountRun(root) {
           x.fix?.cmd ? h('button', { class: 'btn sm', onclick: () => confirmHome(x.fix.cmd).then((ok) => ok && run(x.fix.cmd)) }, x.fix.label) : null));
       } else kids.push(h('p', { class: 'hint' }, '멈춰 있습니다.'));
       kids.push(h('button', { class: 'btn pri wide', onclick: resumeRun }, '이어서 하기'),
-        h('button', { class: 'btn wide', onclick: () => { J.state = 'idle'; J.err = null; paint(); } }, '그만하기'));
+        h('button', { class: 'btn wide', onclick: async () => { J.state = 'idle'; J.err = null; paint(); if (pico.link === 'on' && pico.status?.st !== 'STOPPED') await fastOff(); } }, '그만하기'));
     }
     right.replaceChildren(...kids);
   }

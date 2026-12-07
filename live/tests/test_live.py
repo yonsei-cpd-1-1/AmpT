@@ -163,7 +163,7 @@ def test_look_msg_is_json_and_inside(path):
 def test_hello_has_thresholds():
     h = wire.hello("live", 1.0)
     json.dumps(h)
-    assert set(h["sizes"]) == {"1ml", "2ml", "5ml"} and h["align_ok"] == VC.ALIGN_OK_DEG and h["cradles"] == 6
+    assert set(h["sizes"]) == {"1ml", "2ml", "5ml"} and h["align_ok"] == VC.ALIGN_OK_DEG and h["cradles"] == 4
 
 
 # ---------- 자르기 · 사진 고르기 ----------

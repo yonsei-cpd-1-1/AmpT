@@ -91,6 +91,7 @@ function onJson(m) {
       break;
     case "pico": S.pico = m; S.at.pico = now(); machine(); break;
     case "run": S.run = m; S.at.run = now(); run(); break;
+    case "seq": S.seq = m; machine(); break;
     case "cam2": cam2(m); break;
     case "stat": S.stat = m; break;
     case "cam": S.cam = m; break;
@@ -190,7 +191,7 @@ function vision() {
 
 function machine() {
   const fresh = now() - S.at.pico < 2600;
-  drawMachine($("#machine"), S.pico, fresh);
+  drawMachine($("#machine"), S.pico, fresh, S.seq);
 }
 
 function run() {

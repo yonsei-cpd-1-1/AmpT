@@ -3,7 +3,7 @@
 const AX = { x: { max: 16, home: "X" }, cl: { max: 10.4, home: "C" }, z: { max: 35, home: "Z" }, rot: {} };
 const WHY = { DOOR: "문이 열려 멈춤", HALL: "레일 위치가 어긋나 멈춤", STOP: "정지 명령으로 멈춤" };
 
-export function drawMachine(root, pico, fresh) {
+export function drawMachine(root, pico, fresh, seq) {
   const live = !!pico && pico.link === "ok" && fresh;
   root.classList.toggle("off", !live);
   const jobs = live ? pico.jobs : [];
@@ -16,7 +16,12 @@ export function drawMachine(root, pico, fresh) {
   else if (pico.link === "wait" || !fresh) { txt = "기계가 답하지 않습니다"; warn = true; }
   else if (pico.st === "STOPPED") { txt = WHY[pico.why] || `멈춤 (${pico.why})`; warn = true; }
   else if (pico.st === "BUSY") txt = jobs.includes("HOME") ? "원점 잡는 중" : jobs.includes("STOPPING") ? "멈추는 중" : "움직이는 중";
-  else txt = pico.door ? "대기 (문 열림)" : "대기";
+  else txt = pico.door && !(pico.warn || []).includes("DOOR_IGNORE") ? "대기 (문 열림)" : "대기";
+  // 순서 프로그램이 돌면 그 한 줄을 띄운다 (원점 전 · 준비 · 연속 … · 멈춤)
+  if (live && seq && seq.text && seq.state !== "off" && !(pico.st === "STOPPED" && seq.state === "run")) {
+    txt = seq.text;
+    warn = seq.state === "pause" || seq.state === "error";
+  }
   st.textContent = txt;
   st.classList.toggle("warn", warn);
 

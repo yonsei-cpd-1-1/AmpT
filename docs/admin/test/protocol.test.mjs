@@ -171,8 +171,8 @@ test('연결: READY · 저장값 · 빈칸 · 상태', async () => {
   const { pico, r } = await rig();
   assert.deepEqual(r, { ok: true });
   assert.equal(pico.link, 'on');
-  assert.deepEqual([pico.ready.fw, pico.ready.version, pico.ready.saved], ['ampt3', '0.1', 23]);
-  assert.deepEqual(pico.ready.nocal, ['dir_rail', 'x_touch_10']);
+  assert.deepEqual([pico.ready.fw, pico.ready.version, pico.ready.saved], ['ampt3', '0.2', 23]);
+  assert.deepEqual(pico.ready.nocal, ['dir_rail', 'x_touch_10', 'cam_ref']);     // 앰플 기준점은 잡기 전까지 빈칸
   assert.equal(pico.status.st, 'IDLE');
   assert.equal(pico.status.homed, '');
   await pico.disconnect();
@@ -363,5 +363,5 @@ test('설정값마다 쉬운 이름과 화면 묶음이 있다', () => {
     assert.ok(groups.has(viewGroup(c)), `${c.name}: 묶음 ${viewGroup(c)}`);
   }
   assert.deepEqual(Object.keys(NAMES).filter((k) => !CONFIG.some((c) => c.name === k)), []);
-  assert.equal(CONFIG.filter((c) => c.def === null).length, 11);       // 빈칸이 기본인 값
+  assert.equal(CONFIG.filter((c) => c.def === null).length, 12);       // 빈칸이 기본인 값 (12/8 cam_ref 더함)
 });

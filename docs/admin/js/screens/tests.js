@@ -8,6 +8,7 @@ import { saveToMachine, showVal } from '../save.js';
 import { easy } from '../config-names.js';
 import { PROCS, LATER } from '../procedures/index.js';
 import { setResult, listResults, resultsText, copyText, stamp } from '../results.js';
+import { camrefCtl } from '../camref.js';
 
 const val = (x, c) => (typeof x === 'function' ? x(c) : x);
 const tie = (t) => String(t).replace(/(\d) (mm|mL|N|초|번|개|칸)/g, '$1\u00A0$2');      // 숫자와 단위가 줄 끝에서 갈라지지 않게
@@ -45,6 +46,7 @@ export function mountTests(root) {
 
   const ctx = () => ({ cfg: S.cfg, st: pico.status, v: st.v, n: st.n, last, hall: hallRes, did: !!st.did[st.step] });
   const store = () => keep(P.id, st);
+  const cref = camrefCtl({ send: (cmds) => send(cmds), store: () => store() });     // '앰플 기준점' 단계 (Pi 카메라)
 
   // ───────────── 목록 ─────────────
   function renderList() {
@@ -168,6 +170,7 @@ export function mountTests(root) {
     }
     if (sp.custom === 'cradles') kids.push(cradlesUI(c));
     if (sp.custom === 'save') kids.push(saveUI());
+    if (sp.custom === 'camref') kids.push(cref.ui(st)); else cref.stop();
     if (sp.acts) {
       kids.push(h('div', { class: 'did' },
         sp.acts.map((a) => h('button', { class: `btn ${a.pri ? 'pri' : ''}`, onclick: () => send(a.cmds(ctx()), { hall: a.hall, after: a.after, confirm: a.confirm?.(ctx()) }) }, val(a.label, c))),
@@ -327,7 +330,7 @@ export function mountTests(root) {
   pico.on('link', () => { if (visible && P) { paintLive(); if (!running) renderNow(); } });
   pico.on('hall', (p) => { if (!visible || P?.live !== 'hall' || typeof p.dev !== 'number') return; bigText(fmt(p.dev, 0), '지금'); chart.push((performance.now() - t0) / 1000, p.dev); });
   pico.on('force', (p) => { if (!visible || P?.live !== 'lc') return; forceAt = performance.now(); chart.push((forceAt - t0) / 1000, p.v[1]); });
-  on('cfg', () => { if (!visible || !P) return; renderMemo(); if (!running && !el.now.contains(document.activeElement?.matches?.('input') ? document.activeElement : null) && P.steps[st.step].custom === 'save') renderNow(); });
+  on('cfg', () => { if (!visible || !P) return; renderMemo(); if (P.steps[st.step].custom === 'camref') cref.paint(); if (!running && !el.now.contains(document.activeElement?.matches?.('input') ? document.activeElement : null) && P.steps[st.step].custom === 'save') renderNow(); });
 
   return {
     show(sub) {
@@ -336,7 +339,7 @@ export function mountTests(root) {
       if (!p) { P = null; renderList(); return; }
       if (P !== p || !root.classList.contains('proc')) open(p); else { renderNow(); renderMemo(); paintLive(); }
     },
-    hide() { visible = false; },
+    hide() { visible = false; cref.stop(); },
   };
 }
 

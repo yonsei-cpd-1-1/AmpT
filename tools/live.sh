@@ -11,6 +11,10 @@
 #   tools/live.sh snap [이름]      지금 사진 원본 + 판정을 저장하고 맥 vision/shots_k6/ 로 가져옴
 #   tools/live.sh poll on|off      Pico STATUS 묻기 (맥 USB 창에 줄이 찍히므로 조립 시험 중에는 off)
 #   tools/live.sh reset            처리 개수 · 시간 지우기
+#   tools/live.sh seq              순서 프로그램 상태 (칸마다 본 것 · 보낸 명령 기록)
+#   tools/live.sh btn short|long   버튼을 선 없이 누르기 · tools/live.sh mode cont|single  토글 대신
+#   tools/live.sh dry on|off|start 시험 순환 (안 깨고 멈출 때까지 돎, D-132). start = 켜고 · 연속 · 길게 누름. 끝 = mode single
+#   tools/live.sh pico '명령'      Pico에 명령 한 줄 (값 맞출 때. 순서 프로그램이 도는 중에는 STOP만)
 #   tools/live.sh cam2 on|off      폰 영상 칸 켜기 (폰 Safari로 열 송출 링크가 나온다) · 끄기 (원래 화면으로). 인자 없으면 지금 상태
 #   tools/live.sh rec 이름         지금 화면을 테이프로 받아 적기 (맥 tapes/이름, Ctrl+C로 끝)
 #   tools/live.sh play 이름        테이프 다시 틀기 → http://localhost:8000
@@ -57,11 +61,20 @@ case "${1:-}" in
   snap)    tool "/snap?name=${2:-k6}" POST; mkdir -p vision/shots_k6; rsync -az -e 'ssh -o ConnectTimeout=6' "$PI:k6/" vision/shots_k6/ && echo "→ vision/shots_k6/" ;;
   poll)    tool "/poll/${2:?on 또는 off}" POST ;;
   reset)   tool /run/reset POST ;;
+  seq)     tool /seq ;;
+  btn)     tool "/seq/press/${2:?short 또는 long}" POST ;;
+  mode)    tool "/seq/mode/${2:?cont 또는 single}" POST ;;
+  dry)     case "${2:-}" in
+             on|off) tool "/seq/dry/$2" POST ;;
+             start)  tool /seq/dry/on POST; tool /seq/mode/cont POST; tool /seq/press/long POST ;;
+             *)      echo "dry on|off|start"; exit 1 ;;
+           esac ;;
+  pico)    "${SSH[@]}" "curl -s -m 150 -X POST -G 'http://127.0.0.1:8001/pico' --data-urlencode \"c=${2:?명령}\" --data-urlencode t=${3:-120}"; echo ;;
   cam2)    case "${2:-}" in
              on)  tool "/cam2/on${3:+?id=$3}" POST ;;
              off) tool /cam2/off POST ;;
              "")  tool /cam2 ;;
              *)   echo "cam2 on|off"; exit 1 ;;
            esac ;;
-  *)       sed -n '2,18p' "$0"; exit 1 ;;
+  *)       sed -n '2,22p' "$0"; exit 1 ;;
 esac

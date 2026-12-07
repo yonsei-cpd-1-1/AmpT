@@ -50,6 +50,28 @@ export default async function run(p) {
   console.log('  결과 줄:', await p.js(`return [...document.querySelectorAll('#s-run .runt tbody tr')].map((r) => r.textContent.replace(/\\s+/g, ' ').slice(0, 90));`));
   console.log('  멈춤 안내:', await p.js(`return document.querySelector('#s-run .runerr')?.textContent.slice(0, 200) ?? '(없음)';`));
 
+  // 빠르게 (빠른 모드) 2개 — 시작할 때 SET fast 1, 끝나면 SET fast 0 (클램프가 쉬는 자리로)
+  if ((await p.js(`return ${priText};`)).includes('이어서 하기')) await p.click('그만하기', `document.querySelector('#s-run')`);
+  await p.until(`(${priText}).includes('시작')`);
+  await p.js(`const c = window.ampt.S.cfg; if (window.ampt.pico.status?.st === 'STOPPED') await window.ampt.run('RESUME'); await window.ampt.run('GO x ' + c.x_park); await window.ampt.run('GO cl ' + c.cl_rest);`);   // 정지로 끊긴 깨기에서 나와 있던 푸셔 · 클램프
+  await p.js(`document.querySelectorAll('#s-run .runsw input')[1].click();`);
+  await p.js(`const i = document.querySelector('#s-run .live input[type=number]'); i.value = '2'; i.dispatchEvent(new Event('input'));`);
+  await p.shot('55b_run_fast_idle');
+  await p.js(`document.querySelector('#s-run .live .btn.pri').click();`);
+  await p.until(`document.querySelector('dialog[open]')`);
+  await p.click('시작', `document.querySelector('dialog[open]')`);
+  await p.until(`window.ampt.pico.status?.warn.includes('FAST')`, 20000);
+  p.check(true, '빠르게: 시작하면 기계가 빠른 모드 (WARN FAST)');
+  await p.until(`(${priText}).includes('다시 시작하기')`, 120000);
+  await p.sleep(2500);
+  await p.shot('55c_run_fast_done');
+  const st = await p.js(`return window.ampt.pico.status;`);
+  p.check(!st.warn.includes('FAST'), '빠르게: 끝나면 빠른 모드를 끔');
+  p.check(Math.abs(st.cl - 6.2) < 0.06, `빠르게: 끝나면 클램프가 쉬는 자리 6.2 (지금 ${st.cl})`);
+  p.check((await p.js(`return document.querySelector('#s-run .live')?.textContent ?? '';`)).includes('한 개 평균'), '한 개 평균 시간이 보임');
+  console.log('  빠르게 결과 줄:', await p.js(`return [...document.querySelectorAll('#s-run .runt tbody tr')].slice(0, 2).map((r) => r.textContent.replace(/\\s+/g, ' ').slice(0, 110));`));
+  await p.js(`document.querySelectorAll('#s-run .runsw input')[1].click();`);   // 다음 사람을 위해 끔
+
   // 펌웨어
   await p.js(`location.hash = '#/firmware';`);
   await p.until(`!document.getElementById('s-firmware').hidden && document.querySelector('#s-firmware .result dl')`);

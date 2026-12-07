@@ -64,6 +64,8 @@ struct World {
   bool checkLocks = true;
   double needZ = 0;  // 레일이 돌 때 필요한 Z 높이 (지나가는 앰플)
   double needCl = 5.5;    // 레일이 돌 때 필요한 클램프 열림 (앰플이 옆으로 지나감)
+  double xRailMax = 1.5;  // 레일이 돌 때 X가 이보다 나와 있으면 부딪힘 (x_park 7은 기계에서 확인 전)
+  double clHi = 7.4;      // 클램프 기계 끝 (12/6부터 스위치 너머 10.4까지 억지로 벌림 — 빠른 모드 시험)
   double minClRail = 99;  // 레일이 도는 동안 본 가장 닫힌 클램프 자리
   int servoUs = 0;
   bool servoOn = false;
@@ -169,7 +171,7 @@ static void physics() {
     Axis& a = M->ax[i];
     if (M->doorTrip || !a.inc || a.pos == a.tgt) continue;
     double hz = a.inc / (double)Machine::INC_PER_HZ;
-    if (hz > MAX_STEP_HZ + 1) W.err(std::string(AXI[i].name) + " 스텝 주파수 > 8 kHz");
+    if (hz > AXI[i].maxHz + 1) W.err(std::string(AXI[i].name) + " 스텝 주파수 > 상한");
     W.frac[i] += hz * 0.001;
     int n = (int)floor(W.frac[i]);
     W.frac[i] -= n;
@@ -186,7 +188,7 @@ static void physics() {
   }
   // 기계 끝 (넘어가면 부딪힘)
   static const double LO[3] = {-1.0, -1.0, -4.2};
-  const double HI[3] = {W.hiX, 37.0, 7.4};
+  const double HI[3] = {W.hiX, 37.0, W.clHi};
   for (int i = 0; i < 3; i++) {
     if (W.mm(i) < LO[i]) { W.phys[i] = LO[i] * AXI[i].spu; W.err(std::string(AXI[i].name) + " 기계 끝에 부딪힘 (−)"); }
     if (W.mm(i) > HI[i]) { W.phys[i] = HI[i] * AXI[i].spu; W.err(std::string(AXI[i].name) + " 기계 끝에 부딪힘 (+)"); }
@@ -201,13 +203,13 @@ static void physics() {
   // 부딪히는 조합
   if (W.checkLocks) {
     if (stepped[AX_RAIL]) {
-      if (W.mm(AX_X) > 1.5) W.err("레일이 도는데 X가 나와 있음");
+      if (W.mm(AX_X) > W.xRailMax) W.err("레일이 도는데 X가 나와 있음");
       if (W.mm(AX_CL) < W.needCl) W.err("레일이 도는데 클램프가 닫혀 있음");
       if (W.mm(AX_CL) < W.minClRail) W.minClRail = W.mm(AX_CL);
       if (stepped[AX_ROT]) W.err("레일이 도는데 회전도 돎");
       if (W.mm(AX_Z) < W.needZ - 0.3) W.err("레일이 도는데 Z가 지나가는 앰플보다 낮음");
     }
-    if (stepped[AX_Z] && W.mm(AX_X) > 1.5) W.err("Z가 움직이는데 X가 나와 있음");
+    if (stepped[AX_Z] && W.mm(AX_X) > W.xRailMax) W.err("Z가 움직이는데 X가 나와 있음");
   }
   // 앰플 · 로드셀
   double f = ampForce();
@@ -1428,6 +1430,377 @@ static void t_modes() {
   noErrors("부딪힘 없음");
 }
 
+
+// 빠른 모드 (12/8 박도울 "최대한 동시에 · 영점 빼기 · 일정한 속도로 쭉 · 모터 최대한") — 기계와 같은 값으로
+static void fastMachine(double park) {
+  homed();
+  send("SET x_touch_1 11.4");
+  send("SET x_touch_2 11.7");
+  send("SET x_max 16");
+  send("SET d_1 4.6");
+  send("SET d_2 4.3");
+  send("SET brk_pos 2");
+  send("SET f_min 1.0");
+  send("SET f_touch 0.8");
+  send("SET cl_1 1.5");
+  send("SET cl_2 2.3");
+  send("SET cl_open 10.4");
+  send("SET x_park " + num(park));
+  W.clHi = 10.6;          // 12/6부터 스위치 너머 10.4까지 억지로 벌려 씀
+  W.xRailMax = park + 0.5;  // x_park 7은 기계에서 눈으로 확인 전 (레일 · Z와 안 부딪히는지)
+  W.needCl = 10.3;
+  W.needZ = 0;
+  send("GO x " + num(park), 5000);
+  send("GO cl 6.2", 5000);
+  send("ZSET 1", 8000);
+  send("SERVO 1", 3000);
+  W.lcPeriod = 89;  // 10 Hz 보드 (11 샘플/s)
+  W.lcAvg = true;
+  W.lcNoise = 0.15;
+  W.hiX = 17.0;
+  W.touch = 11.4;
+  run(1500);
+  W.errors.clear();
+}
+static void fastDone() {
+  W.drag = false;
+  W.lcAvg = false;
+  W.lcNoise = 0.05;
+  W.lcPeriod = 12.5;
+  W.clHi = 7.4;
+  W.xRailMax = 1.5;
+  W.needCl = 5.5;
+  W.hiX = 14.0;
+  W.xStuck = false;
+  W.amp = false;
+}
+// RAIL 1 → BREAK를 n번, 한 개당 시간 (s). 잡기가 끝난 시각 · 닿은 시각 · X가 멈췄다 간 횟수도 잼
+struct Cyc { double per; int ok; double gapMin, gapMax, vTouch; int xStops; std::string last; };
+static Cyc cycles(int n, const char* size, double breakN = 3.5) {
+  Cyc c{0, 0, 1e9, -1e9, 0, 0, ""};
+  uint32_t t0 = W.ms;
+  for (int k = 0; k < n; k++) {
+    std::string r = send(std::string("RAIL 1 ") + size, 8000);
+    if (!starts(r, "OK RAIL")) { c.last = r; break; }
+    ampoule(3.0, breakN);
+    int id = sendAsync(std::string("BREAK ") + size);
+    size_t from = W.out.size();
+    long tGrip = -1, tTouch = -1;
+    double xTouch = 0;
+    bool xRan = false, wasMoving = false;
+    for (int t = 0; t < 15000; t++) {
+      run(1);
+      bool xm = M->ax[AX_X].moving;
+      if (tGrip < 0 && !M->ax[AX_CL].moving && W.mm(AX_CL) < 5) tGrip = W.ms;
+      if (tTouch < 0 && W.mm(AX_X) >= W.touch) tTouch = W.ms, xTouch = W.mm(AX_X);
+      if (tTouch >= 0 && (long)W.ms == tTouch + 20) c.vTouch = (W.mm(AX_X) - xTouch) / 0.02;  // 닿은 뒤 20 ms 동안의 속도
+      if (xm) xRan = true;
+      if (xRan && wasMoving && !xm && W.mm(AX_X) < 15.9 && tTouch < 0) c.xStops++;
+      wasMoving = xm;
+      bool got = false;
+      for (size_t i = from; i < W.out.size(); i++)
+        if (starts(W.out[i].s, "#" + std::to_string(id) + " ")) got = true;
+      if (got) break;
+    }
+    r = answer(id, 10, from);
+    c.last = r;
+    if (starts(r, "OK BREAK") && W.broken) c.ok++;
+    if (tGrip >= 0 && tTouch >= 0) {
+      double g = (tTouch - tGrip) / 1000.0;
+      c.gapMin = std::min(c.gapMin, g);
+      c.gapMax = std::max(c.gapMax, g);
+    }
+  }
+  c.per = (W.ms - t0) / 1000.0 / n;
+  return c;
+}
+static void t_fast() {
+  printf("12. 빠른 모드 (fast 1)\n");
+  fastMachine(7.0);
+  std::string r;
+  r = send("STATUS");
+  check(!has(r, "FAST"), "켜면 빠른 모드는 꺼져 있음", r);
+  // 보통 모드 4개 (비교용)
+  Cyc n = cycles(4, "1");
+  check(n.ok == 4, "보통 모드 4개 다 OK · 깨짐", n.last);
+  check(near(W.mm(AX_CL), 6.2, 0.03), "보통 모드는 쉬는 자리에서 끝남", num(W.mm(AX_CL)));
+  r = send("SET fast 1");
+  check(starts(r, "OK SET fast = 1") && has(r, "저장 안 됨") && has(r, "!FAST"), "SET fast 1 — 저장 안 됨, OK 줄에 !FAST", r);
+  check(has(send("STATUS"), "WARN=FAST"), "STATUS WARN에 FAST");
+  // 빠른 모드 4개
+  W.minClRail = 99;
+  Cyc f = cycles(4, "1");
+  check(f.ok == 4 && has(f.last, "OK BREAK POS") && has(f.last, "!FAST"), "빠른 모드 4개 다 OK BREAK POS · 깨짐", f.last);
+  check(f.gapMin >= 0.0 && f.gapMax < 0.15, "X는 클램프가 다 잡은 뒤 0.15초 안에 닿음 (잡기 전에 안 닿음)", num(f.gapMin) + " ~ " + num(f.gapMax) + " s");
+  check(f.xStops == 0, "X가 후퇴 자리에서 끝까지 멈추지 않고 한 번에 감", std::to_string(f.xStops));
+  check(near(f.vTouch, 10.0, 0.3), "닿을 때 속도 = x_fast_v 10 mm/s (다가갈 때와 같은 속도로 쭉)", num(f.vTouch));
+  check(near(W.maxX, 16.0, 0.03), "끝 = x_touch_1 + d_1 = 16.0까지 밂", num(W.maxX));
+  check(W.minClRail > 10.35 && near(W.mm(AX_CL), 10.4, 0.03), "클램프는 깬 뒤 바로 10.4로 벌리고 RAIL 뒤에도 안 닫음", "레일 도는 동안 최소 " + num(W.minClRail) + " · 끝 " + num(W.mm(AX_CL)));
+  check(near(W.mm(AX_X), 7.0, 0.03), "X는 후퇴 자리 7", num(W.mm(AX_X)));
+  noErrors("빠른 모드 — 부딪힘 · 주파수 오류 없음");
+  printf("     1 mL 한 개: 보통 %.2f s → 빠른 모드 %.2f s (x_park 7 · 클램프 10 mm/s · 닿기는 잡기 끝 %.2f~%.2f s 뒤)\n", n.per, f.per, f.gapMin, f.gapMax);
+  check(f.per < 3.45, "빠른 모드 한 개 3.45 s 안 (계산 3.3 + 닿기 여유)", num(f.per));
+  // 끝 값이 바뀌면 그대로 따라감 (저장값으로 매번 계산)
+  send("SET d_1 4.0");
+  ampoule(3.0, 1000);
+  W.maxX = 0;
+  send("RAIL 1 1", 8000);
+  r = send("BREAK 1", 10000);
+  check(starts(r, "OK BREAK POS") && near(W.maxX, 15.4, 0.03), "d_1 4.0이면 끝 15.4까지 (펌웨어는 그대로)", r + " maxX=" + num(W.maxX));
+  send("SET d_1 4.6");
+  // 클램프 · X를 올린 값 (탈조 시험 뒤에 쓸 것): 가속 300 · 잡기 끝 0.5 mm · 클램프 12.5 · X 물러남 16.7
+  r = send("SET cl_v 13");
+  check(starts(r, "ERR RANGE cl_v"), "클램프는 12.5 mm/s까지", r);
+  send("SET cl_v 12.5");
+  send("SET cl_a 300");
+  send("SET cl_slow_mm 0.5");
+  r = send("SET x_v 16.7");
+  check(starts(r, "OK SET x_v"), "X 접근 · 후퇴 16.7까지", r);
+  Cyc q = cycles(4, "1");
+  check(q.ok == 4 && q.gapMin >= 0.0 && q.gapMax < 0.15 && q.xStops == 0, "올린 값으로도 4개 OK · 잡기 뒤에 닿음", q.last + " gap " + num(q.gapMin) + "~" + num(q.gapMax));
+  noErrors("올린 값 — 주파수 상한 (X 13.3 kHz · 클램프 10 kHz) 안, 부딪힘 없음");
+  printf("     올린 값 (클램프 12.5 mm/s · 가속 300 · 잡기 끝 0.5 mm · X 후퇴 16.7): 한 개 %.2f s\n", q.per);
+  check(q.per < 2.85, "올린 값 한 개 2.85 s 안 (계산 2.70)", num(q.per));
+  send("SET cl_v 10");
+  send("SET cl_a 100");
+  send("SET cl_slow_mm 1");
+  send("SET x_v 10");
+  // 크기가 바뀜: 2 mL가 들어옴 → ZSET · SERVO (클램프가 벌려진 채라 됨) → RAIL → BREAK
+  r = send("ZSET 2", 8000);
+  check(starts(r, "OK ZSET"), "빠른 모드: 클램프가 10.4에 있어도 ZSET", r);
+  r = send("SERVO 2", 3000);
+  check(starts(r, "OK SERVO"), "SERVO 2", r);
+  W.touch = 11.7;
+  Cyc s2 = cycles(1, "2");
+  check(s2.ok == 1, "2 mL로 바뀌어도 OK", s2.last);
+  W.touch = 11.4;
+  send("ZSET 1", 8000);
+  send("SERVO 1", 3000);
+  // 잡기가 늦으면 X는 닿는 위치 0.5 mm 앞에서 기다림 (출발 시각을 일부러 당겨 봄)
+  send("RAIL 1 1", 8000);
+  ampoule(3.0, 3.5);
+  int id = sendAsync("BREAK 1");
+  run(2);
+  M->bXGoMs = M->nowMs;
+  double xBeforeGrip = 0;
+  bool touchedEarly = false;
+  for (int t = 0; t < 6000 && M->ax[AX_CL].moving; t++) {
+    run(1);
+    xBeforeGrip = std::max(xBeforeGrip, W.mm(AX_X));
+    if (W.maxF > 0.01) touchedEarly = true;
+  }
+  r = answer(id, 10000);
+  check(xBeforeGrip <= 11.4 - 0.5 + 0.02 && !touchedEarly, "잡기가 안 끝났으면 X는 10.9에서 기다림 (앰플에 안 닿음)", num(xBeforeGrip));
+  check(starts(r, "OK BREAK POS") && W.broken, "잡기가 끝나면 이어서 끝까지", r);
+  // 영점: X가 방금 섰으면 샘플이 모일 때까지 기다렸다 감
+  send("GO x 5", 5000);
+  send("GO x 7", 5000);
+  send("RAIL 1 1", 8000);
+  send("GO x 6.9", 5000);
+  send("GO x 7", 5000);
+  ampoule(3.0, 3.5);
+  r = send("BREAK 1", 10000);
+  check(starts(r, "OK BREAK POS") && W.broken, "X가 방금 섰어도 영점 샘플 8개를 모은 뒤 OK", r);
+  // 로드셀이 죽으면 밀지 않음
+  send("RAIL 1 1", 8000);
+  W.lcDead = true;
+  run(700);
+  W.maxX = 0;
+  r = send("BREAK 1", 5000);
+  check(starts(r, "ERR LOADCELL") && W.maxX < 7.1, "로드셀 값이 안 오면 밀지 않음", r);
+  W.lcDead = false;
+  run(1500);
+  // 힘 한계는 그대로 (빠르면 샘플 사이 0.9 mm라 늦게 걸림 — 무른 걸림으로 봄)
+  send("SET f_max 40");
+  ampoule(20, 1000);
+  r = send("BREAK 1", 10000);
+  check(starts(r, "ERR NOBREAK FMAX") && has(r, "HOME x"), "안 깨지면 힘 한계에서 멈춤 · 빠르게 끊어 X 원점을 버림 → HOME x", r);
+  check(W.maxF < 40 + 1.5 * 0.9 * 20 + 1 && near(W.mm(AX_CL), 6.2, 0.03), "한계 + 샘플 1.5개 (10 Hz 평균이라 반 샘플 늦음, 0.9 mm × 20 N/mm) 안 · 오류 때 클램프는 쉬는 자리", num(W.maxF) + " CL=" + num(W.mm(AX_CL)));
+  printf("     (빠른 모드 힘 한계 40 N, 무른 걸림 20 N/mm에서 실제 최고 %.0f N)\n", W.maxF);
+  send("SET f_max 78");
+  send("HOME x", 20000);
+  send("GO x 7", 5000);
+  // 끌림 표가 있으면 모터 안 돎 (XSTUCK) · 먼저 닿음 (EARLY)도 그대로
+  W.drag = true;
+  W.amp = false;
+  r = send("DRAG 1 2", 90000);
+  check(starts(r, "OK DRAG 1 N=2"), "끌림 표 (후퇴 자리 7부터)", r);
+  ampoule(3.0, 3.5);
+  W.xStuck = true;
+  r = send("BREAK 1", 10000);
+  check(starts(r, "ERR XSTUCK") && !W.broken, "빠른 모드에서도 X가 안 돌면 ERR XSTUCK", r);
+  W.xStuck = false;
+  W.phys[AX_X] = 7.0 * SPU_X;
+  send("HOME x", 20000);
+  send("GO x 7", 5000);
+  ampoule(3.0, 3.5);
+  W.dragScale = 1 + 0.08 * W.rnd();
+  r = send("BREAK 1", 10000);
+  check(starts(r, "OK BREAK POS") && W.broken, "끌림 표가 있어도 빠른 모드 OK (끌림이 조금 달라도)", r);
+  W.dragScale = 1;
+  ampoule(80, 1000);
+  W.touch = 9.5;
+  r = send("BREAK 1", 10000);
+  check(starts(r, "ERR TOUCH EARLY") && W.maxF < 40, "닿는 위치가 틀리면 빠른 모드에서도 먼저 닿음으로 멈춤", r + " 실제 " + num(W.maxF));
+  printf("     (닿는 위치가 1.9 mm 틀렸을 때 빠른 모드 실제 최고 힘 %.0f N — 보통 모드 빠른 접근과 같은 속도)\n", W.maxF);
+  W.touch = 11.4;
+  send("HOME x", 20000);
+  send("GO x 7", 5000);
+  noErrors("빠른 모드 오류 처리 — 부딪힘 없음");
+  // 끄면 클램프가 쉬는 자리로, 다음 RAIL은 다시 닫음
+  W.amp = false;
+  send("RAIL 1 1", 8000);
+  check(near(W.mm(AX_CL), 10.4, 0.03), "끄기 전: 클램프 10.4", num(W.mm(AX_CL)));
+  r = send("SET fast 0");
+  check(starts(r, "OK SET fast = 0") && has(r, "쉬는 자리"), "SET fast 0 → 클램프 쉬는 자리로", r);
+  run(1500);
+  check(near(W.mm(AX_CL), 6.2, 0.03) && !W.swOn[SW_CL], "클램프 6.2 · 스위치 안 눌림", num(W.mm(AX_CL)));
+  r = send("RAIL 1 1", 8000);
+  check(starts(r, "OK RAIL") && !has(r, "!FAST") && near(W.mm(AX_CL), 6.2, 0.03), "끈 뒤 RAIL은 다시 쉬는 자리로 닫음", r);
+  // 저장 안 됨
+  send("SET fast 1");
+  send("SAVE");
+  boot();
+  check(has(send("GET fast"), "= 0"), "SAVE 뒤 다시 켜도 빠른 모드는 꺼짐");
+  noErrors("부딪힘 없음");
+  fastDone();
+}
+
+// 원점 어긋남: 원점을 잡고 있던 축을 다시 찾을 때 스위치가 눌린 자리 − 원래 자리 (빠르게 돌린 뒤 스텝을 놓쳤는지)
+static void t_trim() {
+  printf("14. RAIL 보정 mm (카메라로 본 어긋남, Q-104)\n");
+  homed();
+  W.needZ = 34.5;
+  double p0 = W.mm(AX_RAIL);
+  std::string r = send("RAIL 2 0 -3.2");
+  check(starts(r, "OK RAIL CELL=2") && near(field(r, "TRIM"), -3.2, 0.03) && near(W.mm(AX_RAIL) - p0, 112.0 - 3.2, 0.1), "RAIL 2 0 -3.2 = 108.8 mm", r + " " + num(W.mm(AX_RAIL) - p0));
+  r = send("RAIL 0 0 1.5");
+  check(starts(r, "OK RAIL CELL=2") && near(W.mm(AX_RAIL) - p0, 112.0 + 1.5, 0.1), "RAIL 0 0 1.5 = 같은 칸에서 앞으로 4.7", num(W.mm(AX_RAIL) - p0));
+  r = send("RAIL 0 0 -2");
+  check(starts(r, "OK") && near(W.mm(AX_RAIL) - p0, 110.0, 0.1), "보정을 줄이면 뒤로", num(W.mm(AX_RAIL) - p0));
+  r = send("RAIL 0 0");
+  check(starts(r, "OK") && near(W.mm(AX_RAIL) - p0, 110.0, 0.1), "RAIL 0 (보정 안 줌) = 지금 보정 그대로", num(W.mm(AX_RAIL) - p0));
+  r = send("RAIL 1 0");
+  check(starts(r, "OK RAIL CELL=3") && !has(r, "TRIM") && near(W.mm(AX_RAIL) - p0, 168.0, 0.1), "보정 없이 RAIL 1 = 칸 자리로 돌아옴", r);
+  r = send("RAIL 1 0 40");
+  check(starts(r, "ERR ARG"), "한도 (±28) 밖은 거절", r);
+  check(near(W.mm(AX_RAIL) - p0, 168.0, 0.1), "거절하면 안 움직임", num(W.mm(AX_RAIL) - p0));
+  // 보정을 준 채 여러 바퀴: 홀 감시가 칸 자리가 아니라 실제 위치로 비교하는지
+  size_t from = W.out.size();
+  for (int i = 0; i < 12; i++) r = send(i % 2 ? "RAIL 2 0 7.5" : "RAIL 2 0 -9");
+  check(starts(r, "OK RAIL CELL=27") && near(W.mm(AX_RAIL) - p0, 27 * 56.0 + 7.5, 0.15), "보정을 섞어 24칸 — 밀림 없음", num(W.mm(AX_RAIL) - p0 - 27 * 56.0));
+  check(lastWith("STOP", from).empty() && !lastWith("EV HALL ERR", from).empty(), "보정 중에도 홀 감시는 정상 (멈춤 없음)", lastWith("EV HALL", from));
+  send("SET cr_3 2");
+  r = send("RAIL 1 0 0");
+  check(near(W.mm(AX_RAIL) - p0, 28 * 56.0, 0.1), "보정 0을 주면 요람별 보정 cr은 안 씀", num(W.mm(AX_RAIL) - p0 - 28 * 56.0));
+  send("SET cr_3 0");
+  // 자석 요람이 홀 센서 위에 있을 때 (HOME 직후 = 칸 0, 한 바퀴마다) 앞뒤로 조금씩 — 오판으로 멈추면 안 된다
+  homed();
+  W.needZ = 34.5;
+  p0 = W.mm(AX_RAIL);
+  from = W.out.size();
+  const char* wig[] = {"RAIL 0 0 3", "RAIL 0 0 -3", "RAIL 0 0 6.5", "RAIL 0 0 -6", "RAIL 0 0 -8", "RAIL 0 0 -6", "RAIL 0 0 12", "RAIL 0 0 -12", "RAIL 0 0 0.4"};
+  bool allOk = true;
+  for (const char* c : wig) allOk = allOk && starts(send(c), "OK RAIL");
+  check(allOk && near(W.mm(AX_RAIL) - p0, 0.4, 0.1), "자석 위에서 앞뒤로 9번 — 제자리", num(W.mm(AX_RAIL) - p0));
+  check(lastWith("STOP", from).empty(), "자석 위에서 앞뒤로 움직여도 홀 감시가 멈추지 않음", lastWith("EV HALL", from));
+  r = send("RAIL 8 0 -2", 8000);
+  check(starts(r, "OK RAIL CELL=8") && near(W.mm(AX_RAIL) - p0, 446.0, 0.15), "그 뒤 한 바퀴 − 2 mm (자석을 다시 지남)", r + " " + num(W.mm(AX_RAIL) - p0));
+  for (const char* c : wig) allOk = allOk && starts(send(c), "OK RAIL");
+  r = send("RAIL 8 0 0", 8000);
+  check(allOk && starts(r, "OK RAIL CELL=16") && near(W.mm(AX_RAIL) - p0, 896.0, 0.15), "한 바퀴 뒤 자석 위에서 또 앞뒤로 → 두 바퀴 자리", r + " " + num(W.mm(AX_RAIL) - p0 - 896.0));
+}
+
+static void t_dry() {
+  printf("15. BREAK DRY (시험 순환: 잡고 다가가기만, 밀지 않음)\n");
+  homed();
+  send("ZSET 2", 6000);
+  ampoule(80, 35);
+  size_t from = W.out.size();
+  double minCl = 99, maxX = 0;
+  int b = sendAsync("BREAK 2 DRY");
+  for (int i = 0; i < 10000 && M->jBreak.st; i++) {
+    run(1);
+    if (W.mm(AX_CL) < minCl) minCl = W.mm(AX_CL);
+    if (W.mm(AX_X) > maxX) maxX = W.mm(AX_X);
+  }
+  std::string r = answer(b, 100);
+  check(starts(r, "OK BREAK DRY") && near(field(r, "X"), 7.0, 0.03), "BREAK 2 DRY → OK BREAK DRY X=7.00", r);
+  check(near(maxX, 7.0, 0.03) && W.maxF < 0.01 && !W.broken, "X는 닿기 1 mm 전 (x_touch − x_pre)까지만 — 밀지 않음 · 안 깨짐",
+        num(maxX) + " F=" + num(W.maxF));
+  check(near(minCl, -2.6, 0.03), "클램프는 BREAK처럼 그 크기 자리 (cl_2)까지 닫힘", num(minCl));
+  check(near(W.mm(AX_X), 1.0, 0.03) && near(W.mm(AX_CL), 6.2, 0.03), "끝나면 X 후퇴 · 클램프 쉬는 자리");
+  check(!seen("EV BREAK", from) && !seen("EV NOBREAK", from), "EV BREAK 없음 (라이브 화면의 연 개수에 안 들어감)");
+
+  W.lcDead = true;  // 로드셀 값이 안 와도
+  run(700);
+  r = send("BREAK 2 DRY", 10000);
+  check(starts(r, "OK BREAK DRY"), "로드셀이 죽어 있어도 DRY는 됨 (로드셀을 안 씀)", r);
+  r = send("BREAK 2", 5000);
+  check(starts(r, "ERR LOADCELL"), "그 뒤 진짜 BREAK는 그대로 로드셀을 봄", r);
+  W.lcDead = false;
+  run(1200);
+
+  W.maxX = 0;
+  r = send("BREAK 2 DRYRUN");
+  check(starts(r, "ERR ARG BREAK <1|2|5|10> [DRY]") && W.maxX < 1.1, "모르는 글자가 붙으면 거절 (진짜 BREAK로 가지 않음)", r);
+  r = send("BREAK 2 DRY 3");
+  check(starts(r, "ERR ARG"), "인자가 더 붙어도 거절", r);
+  r = send("PROBE 2 DRY");
+  check(starts(r, "ERR ARG PROBE"), "PROBE에는 DRY 없음", r);
+
+  send("ZSET 5", 8000);
+  r = send("BREAK 2 DRY");
+  check(starts(r, "ERR LOCK Z"), "잠금은 BREAK와 같음 — Z가 그 크기 높이가 아니면 거절", r);
+  send("ZSET 2", 8000);
+  W.amp = false;
+  r = send("BREAK 2 DRY", 10000);
+  check(starts(r, "OK BREAK DRY"), "앰플이 없어도 같은 움직임", r);
+
+  // 빠른 모드: 클램프는 지나가는 자리로 (다음 RAIL이 안 벌려도 됨), X는 보통 BREAK처럼 닿기 직전에 섬
+  fastMachine(7.0);
+  send("SET fast 1");
+  run(3000);
+  ampoule(3.0, 3.5);
+  maxX = 0;
+  b = sendAsync("BREAK 1 DRY");
+  for (int i = 0; i < 10000 && M->jBreak.st; i++) {
+    run(1);
+    if (W.mm(AX_X) > maxX) maxX = W.mm(AX_X);
+  }
+  r = answer(b, 100);
+  check(starts(r, "OK BREAK DRY") && near(maxX, 11.4 - 1.0, 0.03) && !W.broken, "빠른 모드에서도 닿기 직전까지만", r + " maxX=" + num(maxX));
+  check(near(W.mm(AX_CL), 10.4, 0.03) && near(W.mm(AX_X), 7.0, 0.03), "빠른 모드: 클램프는 지나가는 자리 (10.4) · X 후퇴", num(W.mm(AX_CL)));
+  r = send("RAIL 1 1", 8000);
+  check(starts(r, "OK RAIL"), "그 뒤 RAIL 1 칸", r);
+  r = send("BREAK 1 DRY", 10000);
+  check(starts(r, "OK BREAK DRY"), "다음 칸도 DRY", r);
+  send("SET fast 0");
+  run(3000);
+  check(near(W.mm(AX_CL), 6.2, 0.03), "빠른 모드를 끄면 클램프는 쉬는 자리로", num(W.mm(AX_CL)));
+  noErrors("부딪힘 없음");
+}
+
+static void t_drift() {
+  printf("13. HOME 답의 원점 어긋남 (DRIFT)\n");
+  freshWorld();
+  calibrate();
+  std::string r = send("HOME", 60000);
+  check(starts(r, "OK HOME") && !has(r, "DRIFT"), "처음 HOME엔 어긋남 없음 (원점을 몰랐으니)", r);
+  r = send("HOME cl", 20000);
+  check(starts(r, "OK HOME DRIFT_CL=") && fabs(field(r, "DRIFT_CL")) < 0.02, "스텝을 안 놓쳤으면 DRIFT_CL ≈ 0", r);
+  W.phys[AX_CL] -= 0.5 * SPU_CL;  // 클램프가 열면서 0.5 mm만큼 스텝을 놓침 (센 것보다 덜 열림)
+  r = send("HOME cl", 20000);
+  check(near(field(r, "DRIFT_CL"), 0.5, 0.03), "0.5 mm 놓치면 DRIFT_CL=+0.50", r);
+  r = send("HOME cl", 20000);
+  check(fabs(field(r, "DRIFT_CL")) < 0.02, "다시 찾은 뒤엔 0으로 돌아옴", r);
+  W.phys[AX_X] += 0.3 * SPU_X;
+  send("ZSET 10", 8000);
+  r = send("HOME", 60000);
+  check(has(r, "DRIFT_X=") && has(r, "DRIFT_CL=") && has(r, "DRIFT_Z=") && near(field(r, "DRIFT_X"), -0.3, 0.03), "전체 HOME은 X · 클램프 · Z 모두 (X 0.3 mm 더 나가 있었으면 −0.30)", r);
+  noErrors("부딪힘 없음");
+}
+
 int main(int argc, char** argv) {
   verbose = argc > 1 && !strcmp(argv[1], "-v");
   t_boot();
@@ -1443,6 +1816,10 @@ int main(int argc, char** argv) {
   t_modes();
   t_first();
   t_review();
+  t_fast();
+  t_drift();
+  t_trim();
+  t_dry();
   printf(failures ? "\n%d / %d 실패\n" : "\n모두 통과 (%d / %d)\n", failures ? failures : checks, checks);
   return failures ? 1 : 0;
 }

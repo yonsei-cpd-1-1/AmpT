@@ -5,7 +5,7 @@ Description=AmpT live view (camera + vision values)
 
 [Service]
 WorkingDirectory=%h/AmpT
-ExecStart=/usr/bin/python3 -u -m live --pico /dev/serial0
+ExecStart=/usr/bin/python3 -u -m live --pico /dev/serial0 --seq
 Restart=always
 RestartSec=2
 Nice=5

@@ -2,6 +2,7 @@
 
     python3 -m live                               Pi: 실제 카메라
     python3 -m live --pico /dev/serial0           + Pico 읽기 (STATUS는 tools/live.sh poll on 뒤에 묻는다)
+    python3 -m live --pico /dev/serial0 --seq     + 순서 프로그램 (버튼 · 토글로 기계를 돌린다, live/seq.py)
     python3 -m live --sim                         맥: 사진 + 가짜 Pico로 전체
     python3 -m live --tape tapes/이름             녹화 다시 틀기
     python3 -m live rec http://ampt.local:8000 tapes/이름     받아 적기
@@ -31,7 +32,7 @@ async def serve(a):
     loop = asyncio.get_running_loop()
     mode = "tape" if a.tape else "sim" if a.sim else "live"
     hub = Hub(loop, mode)
-    store = cam = preview = look = pico = None
+    store = cam = preview = look = pico = seq = inputs = None
     threads = []
 
     if a.tape:
@@ -63,12 +64,17 @@ async def serve(a):
             from .camera import PiCamSource
             cam = PiCamSource(store)
             if a.pico:
-                pico = PicoLink(hub, port=a.pico, poll=True if a.poll else None)
+                pico = PicoLink(hub, port=a.pico, poll=True if (a.poll or a.seq) else None)
+                if a.seq:                   # 버튼 · 토글 → 기계 (순서 프로그램은 늘 STATUS를 묻는다)
+                    from .inputs import Inputs, hardware
+                    from .seq import Sequencer, camera_look
+                    seq = Sequencer(hub, pico, look_fn=camera_look(store))
+                    inputs = Inputs(seq.on_input, reader=hardware())
             else:
                 hub.state({"t": "pico", "link": "none", "ts": 0.0})
         view = View()
         preview, look = PreviewLoop(store, hub, view), LookLoop(store, hub, view)
-        threads += [cam, preview, look] + ([pico] if pico else [])
+        threads += [cam, preview, look] + ([pico] if pico else []) + ([seq, inputs] if seq else [])
     if not a.tape:                          # 폰 영상 칸 (tools/live.sh cam2 on|off, 시험은 --cam2 이름)
         from . import cam2 as C2
         hub.state(C2.msg(a.cam2 or C2.read()))
@@ -77,7 +83,7 @@ async def serve(a):
 
     runners = []
     for app, host, port in ((viewer_app(hub), a.host, a.port),
-                            (tool_app(hub, look, pico, cam, preview), L.TOOL_HOST, a.tool_port)):
+                            (tool_app(hub, look, pico, cam, preview, seq, inputs), L.TOOL_HOST, a.tool_port)):
         r = web.AppRunner(app, access_log=None)
         await r.setup()
         await web.TCPSite(r, host, port).start()
@@ -111,6 +117,7 @@ def main():
     ap.add_argument("--tape", type=Path, help="녹화 폴더를 다시 튼다")
     ap.add_argument("--pico", help="Pico 시리얼 포트 (Pi: /dev/serial0)")
     ap.add_argument("--poll", action="store_true", help="STATUS를 늘 묻는다 (기본: tools/live.sh poll on 했을 때만)")
+    ap.add_argument("--seq", action="store_true", help="순서 프로그램을 켠다 (--pico와 같이. 버튼 · 토글로 기계가 움직인다)")
     ap.add_argument("--cam2", help="폰 영상 칸을 이 스트림 이름으로 켠다 (시험용. 평소에는 tools/live.sh cam2 on)")
     ap.add_argument("--host", default=L.HOST)
     ap.add_argument("--port", type=int, default=L.PORT)

@@ -56,13 +56,14 @@ struct AxInfo {
   int8_t sw;        // 원점 스위치 번호, -1 = 없음
   int8_t homeDir;   // 스위치가 있는 쪽 (+1 · -1)
   uint8_t kDir, kV, kA;
+  float maxHz;      // 펄스 상한 (스텝 발생기 40 kHz 틱의 정수배)
 };
 static const AxInfo AXI[NAX] = {
-    {"x", "mm", SPU_X, 0, SW_X, -1, K_dir_x, K_x_v, K_x_a},
-    {"z", "mm", SPU_Z, 0, SW_Z, -1, K_dir_z, K_z_v, K_z_a},
-    {"cl", "mm", SPU_CL, 0, SW_CL, +1, K_dir_cl, K_cl_v, K_cl_a},
-    {"rail", "mm", SPU_RAIL, 1, -1, 0, K_dir_rail, K_rail_v, K_rail_a},
-    {"rot", "deg", SPU_ROT, 0, -1, 0, K_dir_rot, K_rot_v, K_rot_a},
+    {"x", "mm", SPU_X, 0, SW_X, -1, K_dir_x, K_x_v, K_x_a, MAX_HZ_X},
+    {"z", "mm", SPU_Z, 0, SW_Z, -1, K_dir_z, K_z_v, K_z_a, MAX_STEP_HZ},
+    {"cl", "mm", SPU_CL, 0, SW_CL, +1, K_dir_cl, K_cl_v, K_cl_a, MAX_HZ_CL},
+    {"rail", "mm", SPU_RAIL, 1, -1, 0, K_dir_rail, K_rail_v, K_rail_a, MAX_STEP_HZ},
+    {"rot", "deg", SPU_ROT, 0, -1, 0, K_dir_rot, K_rot_v, K_rot_a, MAX_STEP_HZ},
 };
 static const int SIZES[4] = {1, 2, 5, 10};
 static const uint8_t KZ[4] = {K_z_1, K_z_2, K_z_5, K_z_10};
@@ -136,6 +137,8 @@ struct Machine {
   bool hInWin, hOutSet;
   // 레일 · 홀
   int32_t railCell;
+  int32_t railTrim;  // RAIL의 보정 mm (스텝). railTrimOn이면 칸 자리 + 이만큼, 요람별 보정 cr은 안 씀 (12/8 Q-104)
+  bool railTrimOn;
   int hallRaw, hallBase;
   bool hallBaseOk, hallIn;
   int32_t hallHalfW, hallLastLap, hallExitPos;
@@ -163,7 +166,7 @@ struct Machine {
   uint32_t streamT;
   // 파단
   enum { B_CLOSE = 1, B_PUSH, B_BACK, B_DSTOP };
-  enum { R_NONE, R_OK, R_FMAX, R_LIMIT, R_LOADCELL, R_SIGN, R_EARLY, R_PROBE, R_NOTOUCH, R_POS, R_DRAG, R_DRAGMAX, R_DRAGNONE, R_XSTUCK, R_DRAGFLAT };
+  enum { R_NONE, R_OK, R_FMAX, R_LIMIT, R_LOADCELL, R_SIGN, R_EARLY, R_PROBE, R_NOTOUCH, R_POS, R_DRAG, R_DRAGMAX, R_DRAGNONE, R_XSTUCK, R_DRAGFLAT, R_DRY };
   enum { BM_BREAK, BM_PROBE, BM_DRAG };
   BreakDetector det{1, 1, 0.5f, 1};
   int bSize;
@@ -180,12 +183,23 @@ struct Machine {
   float bRef, bBaseX, bEnd, bSeenX, bMaxF, bMaxX, bSpread;
   uint8_t bPhase;        // DRAG: 0 = 영점 기다림, 1 = 멈춤 자리까지, 2 = 끝까지
   int bPasses, bPass, bStopN, bStopBin, bStuckN;
+  float bStuckX;         // 안 돎 모양이 처음 보인 X 자리
   double bStopSum, bStopAcc;
   DragTab dTab[4];       // 크기별 끌림 표 (SAVE로 남음)
   DragTab dNew;          // 재는 중
   float pSum[DRAG_N], tSum[DRAG_N], tSq[DRAG_N];
   uint16_t pCnt[DRAG_N];
   uint8_t tN[DRAG_N];
+  // 빠른 모드 (12/8): 영점은 X가 후퇴 자리에 선 동안 미리, X는 잡기가 끝날 때 닿게 출발해 끝까지 한 번에
+  bool bFast, bHold;     // 빠른 BREAK · X가 기다림 자리 (닿는 위치 − FAST_HOLD_MM)로 가는 중 (잡기가 덜 끝남)
+  bool bDry;             // BREAK <크기> DRY: 잡고 닿기 직전까지 다가가기만 하고 밀지 않음 (12/8 시험 순환, D-132)
+  uint32_t bXGoMs;       // X가 출발할 시각
+  long idleBuf[TARE_SAMPLES];  // X · Z가 서 있는 동안의 최근 로드셀 샘플 (빠른 모드 영점)
+  uint8_t idleN, idleK;
+  // 원점 어긋남 (HOME 답의 DRIFT_축): 원점을 잡고 있던 축을 다시 찾을 때 스위치가 눌린 자리 − 원래 자리
+  bool hPrevHomed, hDriftOk[NAX];
+  int32_t hPrevZero;
+  float hDrift[NAX];
   // 손 이동
   char mName[NAX][5];
   bool mGuard;
@@ -211,12 +225,13 @@ struct Machine {
     if (id >= 0) n = snprintf(b, sizeof(b), "#%ld ", (long)id);
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(b + n, sizeof(b) - n - 48, fmt, ap);  // 뒤 표시 세 개 (최대 36자) 자리
+    vsnprintf(b + n, sizeof(b) - n - 56, fmt, ap);  // 뒤 표시 네 개 (최대 42자) 자리
     va_end(ap);
     if (!strncmp(b + n, "OK", 2)) {
       if (cfg[K_door_ignore] > 0.5f) strcat(b, " !DOOR_IGNORE");
       if (cfg[K_lock_ignore] > 0.5f) strcat(b, " !LOCK_IGNORE");
       if (cfg[K_jog_free] > 0.5f) strcat(b, " !JOG_FREE");
+      if (cfg[K_fast] > 0.5f) strcat(b, " !FAST");
     }
     strcat(b, "\n");
     hal_write(port == P_UART ? P_BOTH : port, b);
@@ -354,6 +369,8 @@ struct Machine {
     tickMaxUs = 0;
     loopMaxUs = 0;
     railCell = 0;
+    railTrim = 0;
+    railTrimOn = false;
     hallRaw = hallBase = 0;
     hallBaseOk = hallIn = hallStream = false;
     hallHalfW = hallLastLap = hallExitPos = 0;
@@ -373,6 +390,9 @@ struct Machine {
     manEnd = 0;
     streamT = 0;
     bRes = R_NONE;
+    bFast = bHold = bDry = false;
+    idleN = idleK = 0;
+    for (int i = 0; i < NAX; i++) hDriftOk[i] = false;
     // 문이 열린 채 켜졌으면 열렸던 것으로 본다 (닫고 RESUME)
     stopped = sw[SW_DOOR].on;
     strcpy(stopWhy, stopped ? "DOOR" : "");
@@ -407,7 +427,7 @@ struct Machine {
     a.sgn = steps > 0 ? 1 : -1;
     hal_dir(i, (steps > 0) != (cfg[AXI[i].kDir] > 0.5f));
     a.hz = 0;
-    a.cruiseHz = fminf(fmaxf(vU * AXI[i].spu, 20.0f), MAX_STEP_HZ);
+    a.cruiseHz = fminf(fmaxf(vU * AXI[i].spu, 20.0f), AXI[i].maxHz);
     a.accHz = cfg[AXI[i].kA] * AXI[i].spu;
     a.tgt = a.pos + steps;
     a.moving = true;  // 첫 펄스는 다음 속도 계획(≥ 1 ms 뒤)부터 — DIR · EN이 먼저 자리 잡는다
@@ -526,6 +546,7 @@ struct Machine {
   }
   bool doorOpen() { return sw[SW_DOOR].on && cfg[K_door_ignore] < 0.5f; }
   bool lockOff() { return cfg[K_lock_ignore] > 0.5f; }
+  bool fastOn() { return cfg[K_fast] > 0.5f; }
 
   // ───────────── 입력 · 안전 ─────────────
   void inputsTick() {
@@ -640,6 +661,8 @@ struct Machine {
     float d = A.homeDir, fast = cfg[K_home_v], slow = cfg[K_home_slow], back = cfg[K_home_back];
     switch (hPh) {
       case 0:
+        hPrevHomed = homed[i];  // 원점을 잡고 있었으면 다시 찾을 때 어긋남을 잰다 (스텝을 놓쳤는지)
+        hPrevZero = zero[i];
         homed[i] = false;
         if (on) {
           moveRel(i, -d * escDist(i), fast);  // 이미 눌려 있음 → 먼저 벗어남
@@ -693,6 +716,10 @@ struct Machine {
       case 6:
         if (on) {
           halt(i);
+          if (hPrevHomed) {
+            hDrift[i] = (float)(a.pos - hPrevZero) / A.spu - homePos(i);
+            hDriftOk[i] = true;
+          }
           zero[i] = a.pos - lroundf(homePos(i) * A.spu);
           homed[i] = true;
           hT = nowMs + 20;
@@ -804,6 +831,8 @@ struct Machine {
         if (a.moving) return 0;
         zero[AX_RAIL] = hCenter;
         railCell = 0;
+        railTrim = 0;
+        railTrimOn = false;
         homed[AX_RAIL] = true;
         hallIn = true;
         hallExitPos = hCenter;
@@ -870,10 +899,13 @@ struct Machine {
       hIdx++;
       hPh = 0;
       if (hIdx >= hN) {
+        char dr[64] = "";  // 원점을 잡고 있던 축: 스텝을 놓쳤으면 0에서 벗어남 (빠르게 돌린 뒤 확인, 12/8)
+        for (int i = 0; i < NAX; i++)
+          if (hDriftOk[i]) snprintf(dr + strlen(dr), sizeof(dr) - strlen(dr), " DRIFT_%c%s=%+.2f", toupper(AXI[i].name[0]), i == AX_CL ? "L" : "", hDrift[i]);
         if (homed[AX_RAIL] && hSeq[hN - 1] == HS_RAIL)
-          done(jHome, "OK HOME HALLW=%.1f HALLBASE=%d", 2.0f * hallHalfW / SPU_RAIL, hallBase);
+          done(jHome, "OK HOME HALLW=%.1f HALLBASE=%d%s", 2.0f * hallHalfW / SPU_RAIL, hallBase, dr);
         else
-          done(jHome, "OK HOME");
+          done(jHome, "OK HOME%s", dr);
       }
     }
   }
@@ -905,7 +937,7 @@ struct Machine {
         return;
       case RJ_MOVE:
         if (ax[AX_RAIL].moving) return;
-        if (owner[AX_CL] == &jRail) {
+        if (owner[AX_CL] == &jRail && !fastOn()) {  // 빠른 모드: 지나가는 자리 그대로 두고 BREAK가 거기서 잡음
           moveTo(AX_CL, restPos(), cfg[K_cl_v]);
           jRail.st = RJ_CLOSE;
           return;
@@ -916,7 +948,8 @@ struct Machine {
         break;
       default: return;
     }
-    done(jRail, "OK RAIL CELL=%ld CRADLE=%d", (long)railCell, refCradle());
+    if (railTrimOn) done(jRail, "OK RAIL CELL=%ld CRADLE=%d TRIM=%.2f", (long)railCell, refCradle(), railTrim / SPU_RAIL);
+    else done(jRail, "OK RAIL CELL=%ld CRADLE=%d", (long)railCell, refCradle());
   }
 
   // ───────────── 파단 (③-B 10절) ─────────────
@@ -1017,9 +1050,44 @@ struct Machine {
     startBack(e ? e : R_DRAG);
   }
 
+  // planMotion과 같은 규칙 (1 ms마다 가속 · 남은 거리에서 멈출 수 있게 · 최저 속도)으로 steps만큼 가는 데 걸리는 시간 (s).
+  // slowSteps 안에서는 slowHz까지 (클램프 닫힘 끝). reach ≥ 0이면 그 스텝까지 가는 시간
+  static float predictS(float steps, float cruiseHz, float accHz, float slowSteps, float slowHz, float reach) {
+    float pos = 0, v = 0, cr = cruiseHz;
+    int t = 0;
+    while (t < 20000) {
+      float rem = steps - pos;
+      if (rem <= 0.5f || (reach >= 0 && pos >= reach)) break;
+      if (slowSteps > 0 && rem <= slowSteps) cr = fminf(cr, slowHz);
+      if (v < cr) v = fminf(v + accHz * 0.001f, cr);
+      else v = fmaxf(v - accHz * 0.001f, cr);
+      v = fminf(v, sqrtf(2.0f * accHz * rem));
+      v = fmaxf(v, fminf(VMIN_HZ, cr));
+      pos += v * 0.001f;
+      t++;
+    }
+    return t * 0.001f;
+  }
+  // 빠른 BREAK: 클램프가 다 잡는 시각에 맞춰 X가 출발할 시각을 정한다 — 잡기가 끝나고 FAST_LEAD_MS 뒤에
+  // X가 기다림 자리 앞 감속 시작점을 지나게 (그때 목표를 끝으로 바꾸니 안 줄이고 닿음)
+  void planFast() {
+    Axis& c = ax[AX_CL];
+    float tCl = c.moving ? predictS(fabsf((float)(c.tgt - c.pos)), c.cruiseHz, c.accHz, cfg[K_cl_slow_mm] * SPU_CL, cfg[K_cl_slow_v] * SPU_CL, -1) : 0;
+    float v = fminf(cfg[K_x_fast_v] * SPU_X, MAX_HZ_X), acc = cfg[K_x_a] * SPU_X;
+    float x0 = posU(AX_X);
+    float dec = (cfg[KXT[bSize]] - FAST_HOLD_MM - x0) * SPU_X - v * v / (2.0f * acc);
+    float tX = dec > 0 ? predictS((bEnd - x0) * SPU_X, v, acc, 0, 0, dec) : 0;
+    float wait = tCl + FAST_LEAD_MS * 0.001f - tX;
+    bXGoMs = nowMs + (uint32_t)(wait > 0 ? wait * 1000.0f : 0);
+    bHold = false;
+  }
+
   // 끌림 표대로라면 e만큼 올라야 하는데 로드셀이 m밖에 안 따라옴 → X가 안 움직임 (드라이버 잠김, Q-98)
-  bool xStuck(float e, float m) {
-    if (e >= XSTUCK_MIN_N && m < XSTUCK_RATIO * e) return ++bStuckN >= XSTUCK_N;
+  bool xStuck(float e, float m, float x) {
+    if (e >= XSTUCK_MIN_N && m < XSTUCK_RATIO * e) {
+      if (++bStuckN == 1) bStuckX = x;
+      return bStuckN >= XSTUCK_N || (bFast && bStuckN >= 2 && x - bStuckX >= XSTUCK_MM);
+    }
     bStuckN = 0;
     return false;
   }
@@ -1030,6 +1098,7 @@ struct Machine {
     // 80 Hz 보드는 그대로. 개조 안 한 10 Hz 보드면 x_push_v10 (2 mm/s = 샘플 사이 0.2 mm, 2차 D-95)까지만,
     // 10 Hz보다도 느리면 샘플 사이 거리가 0.2 mm를 넘지 않게 비례해서 더 줄인다
     if (rate < 40.0f) v = fminf(v, cfg[K_x_push_v10] * fminf(1.0f, rate / 10.0f));
+    if (bFast) v = cfg[K_x_fast_v];  // 빠른 모드: 힘으로 판정하지 않으니 로드셀 샘플률에 안 묶음 (늘 끝까지)
     bLcTimeout = (uint32_t)fmaxf(100.0f, 4000.0f / rate);
     lcLastMs = nowMs;
     jBreak.st = B_PUSH;
@@ -1058,6 +1127,11 @@ struct Machine {
     bSeenX = NAN;
     bStuckN = 0;
     bRef = bComp ? dragRef(dTab[bSize], bStartX) : 0;
+    if (bFast) {  // 잡기가 덜 끝났으면 기다림 자리까지만 (끝나는 순간 목표를 끝으로 바꿈)
+      bHold = ax[AX_CL].moving;
+      moveTo(AX_X, bHold ? cfg[KXT[bSize]] - FAST_HOLD_MM : bEnd, v);
+      return;
+    }
     moveTo(AX_X, bEnd, v);
   }
   void startBack(uint8_t res) {
@@ -1073,10 +1147,12 @@ struct Machine {
     bXLost = haltFast(AX_X);  // 파단 속도(2.5 mm/s)에서는 그대로, 빠른 접근 중이면 원점을 버림
     if (ax[AX_CL].moving) halt(AX_CL);
     moveTo(AX_X, cfg[K_x_park], cfg[K_x_v]);
-    moveTo(AX_CL, restPos(), cfg[K_cl_v]);
+    bool open = (bFast && res == R_POS) || (bDry && res == R_DRY && fastOn());
+    moveTo(AX_CL, open ? cfg[K_cl_open] : restPos(), cfg[K_cl_v]);  // 빠른 모드: 다음 RAIL이 벌릴 필요 없게 (C)
     jBreak.st = B_BACK;
   }
   void breakSample(long raw) {
+    if (bDry) return;  // 시험 순환은 로드셀을 쓰지 않는다 (밀지 않음)
     if (lcBad && (jBreak.st == B_CLOSE || jBreak.st == B_PUSH || jBreak.st == B_DSTOP)) return startBack(R_LOADCELL);
     if (jBreak.st == B_CLOSE) {
       if (ax[AX_X].moving) {  // 빠르게 다가가는 중인데 벌써 힘이 걸림 = 닿는 위치가 틀림
@@ -1086,7 +1162,7 @@ struct Machine {
         bLastF = (float)((raw - bBase) / cfg[K_lc_cpn]);
         if (bComp) {
           float e = dragAt(dTab[bSize], posU(AX_X)) - dragRef(dTab[bSize], bBaseX);
-          if (xStuck(e, bLastF)) return startBack(R_XSTUCK);
+          if (xStuck(e, bLastF, posU(AX_X))) return startBack(R_XSTUCK);
           bLastF -= e;
         }
         if (fabsf(bLastF) > EARLY_TOUCH_N) return startBack(R_EARLY);
@@ -1100,7 +1176,9 @@ struct Machine {
     } else if (jBreak.st == B_PUSH) {
       float Fr = (float)((raw - bTare) / cfg[K_lc_cpn]);  // 로드셀이 실제로 받는 힘 (영점 기준)
       float x = posU(AX_X);
-      float F = bComp ? Fr - (dragAt(dTab[bSize], x) - bRef) : Fr;  // 끌림을 뺀 힘 = 앰플이 받는 힘
+      // 빠른 모드: 10 Hz 샘플은 그 동안의 평균이라 반 샘플만큼 (10 mm/s면 0.45 mm) 뒤의 힘 → 끌림 표는 그 자리에서 읽음
+      float xd = bFast ? x - ax[AX_X].hz / SPU_X * 0.5f / fmaxf(lcRate, 5.0f) : x;
+      float F = bComp ? Fr - (dragAt(dTab[bSize], xd) - bRef) : Fr;  // 끌림을 뺀 힘 = 앰플이 받는 힘
       if (cfg[K_fstream] > 0.5f) {
         int p = jBreak.port == P_UART ? P_BOTH : jBreak.port;
         if (bComp) emit(p, "FORCE %lu,%.2f,%.3f,%.2f", (unsigned long)(nowMs - bT0), F, x - bStartX, Fr);
@@ -1114,12 +1192,16 @@ struct Machine {
         dragAdd(x, Fr);
         return;
       }
-      if (bComp && xStuck(dragAt(dTab[bSize], x) - bRef, Fr)) return startBack(R_XSTUCK);
+      if (bComp && xStuck(dragAt(dTab[bSize], xd) - bRef, Fr, x)) return startBack(R_XSTUCK);
       if (Fr >= cfg[K_f_max]) {  // 한계는 실제로 받는 힘으로
         bLastF = Fr;
         return startBack(R_FMAX);
       }
-      if (F < -3.0f) return startBack(R_SIGN);
+      if (bFast && x < cfg[KXT[bSize]] - cfg[K_x_pre]) {  // 빠른 모드의 다가가는 몫: 보통 BREAK의 빠른 접근과 같은 검사 (먼저 닿음)
+        if ((bComp || x >= cfg[KXT[bSize]] - EARLY_WIN_MM) && fabsf(F) > EARLY_TOUCH_N) return startBack(R_EARLY);
+        return;
+      }
+      if (F < -3.0f) return startBack(bFast && bComp && bStuckN > 0 ? R_XSTUCK : R_SIGN);  // 빠르면 안 돎이 음수로 먼저 보일 수 있음
       if (!bTouched && F >= cfg[K_f_touch]) {
         bTouched = true;
         bTouchX = x;
@@ -1133,7 +1215,7 @@ struct Machine {
       BreakDetector::Result r = det.update(F);
       bPeak = det.peak();
       if (r == BreakDetector::BROKE) {
-        if (cfg[K_brk_pos] > 1.5f) {  // 2 = 기록만 하고 끝까지
+        if (cfg[K_brk_pos] > 1.5f || bFast) {  // 2 · 빠른 모드 = 기록만 하고 끝까지
           if (isnan(bSeenX)) bSeenX = x;
         } else {
           startBack(R_OK);
@@ -1146,10 +1228,39 @@ struct Machine {
   void breakTick() {
     Axis& x = ax[AX_X];
     Axis& c = ax[AX_CL];
+    // 닫힘 끝은 느리게 — 빠른 모드는 클램프가 닫히는 중에 X가 출발 (B_PUSH)하니 거기서도
+    if ((jBreak.st == B_CLOSE || (bFast && jBreak.st == B_PUSH)) && c.moving &&
+        fabsf((float)(c.tgt - c.pos)) <= cfg[K_cl_slow_mm] * SPU_CL)
+      c.cruiseHz = fminf(c.cruiseHz, cfg[K_cl_slow_v] * SPU_CL);
     switch (jBreak.st) {
       case B_CLOSE:
-        if (c.moving && fabsf((float)(c.tgt - c.pos)) <= cfg[K_cl_slow_mm] * SPU_CL)
-          c.cruiseHz = fminf(c.cruiseHz, cfg[K_cl_slow_v] * SPU_CL);  // 닫힘 끝은 느리게
+        if (bDry) {  // 시험 순환: 잡고 닿기 직전 자리에 선 것을 잠깐 보인 뒤 물러남 (영점 · 밀기 없음)
+          if (x.moving || c.moving) break;
+          if (!bWaiting) {
+            bWaiting = true;
+            bWaitT = nowMs + DRY_HOLD_MS;
+          } else if (after(bWaitT)) {
+            startBack(R_DRY);
+          }
+          break;
+        }
+        if (bFast) {  // X는 후퇴 자리에 선 채 출발 시각을 기다림. 영점은 서 있는 동안 모인 샘플로
+          if (!after(bXGoMs)) break;
+          if (idleN < TARE_SAMPLES) {  // 방금 섰으면 샘플이 모일 때까지 (10 Hz면 0.8초)
+            if (!bWaiting) {
+              bWaiting = true;
+              bWaitT = nowMs + 1500;
+            } else if (after(bWaitT)) {
+              startBack(R_LOADCELL);
+            }
+            break;
+          }
+          double s = 0;
+          for (int k = 0; k < idleN; k++) s += idleBuf[k];
+          bTare = s / idleN;
+          startPush();
+          break;
+        }
         if (!x.moving && !bTareOn) {  // X가 닿기 직전 자리에 멈춘 동안 영점을 잡는다
           bTareOn = true;
           bTareSum = 0;
@@ -1168,7 +1279,17 @@ struct Machine {
         }
         break;
       case B_PUSH:
+        if (bFast && bHold && !c.moving) {  // 잡기가 끝남 → 기다림 자리 대신 끝까지 (달리던 그대로 이어 감)
+          bHold = false;
+          if (x.moving) x.tgt = lroundf(bEnd * SPU_X) + zero[AX_X];
+          else moveTo(AX_X, bEnd, cfg[K_x_fast_v]);
+          break;
+        }
         if (!x.moving) {
+          if (bFast && bHold) {  // 기다림 자리에서 잡기가 끝나길 기다림
+            if (nowMs - lcLastMs > bLcTimeout) startBack(R_LOADCELL);
+            break;
+          }
           if (bDrag) {
             if (bPhase == 1) {  // BREAK가 영점을 잡는 자리: 멈춘 채 같은 수의 샘플을 잰다
               bStopSum = 0;
@@ -1181,7 +1302,7 @@ struct Machine {
           } else if (bProbe) {
             startBack(R_NOTOUCH);
           } else {
-            startBack(cfg[K_brk_pos] > 0.5f && !bClip ? R_POS : R_LIMIT);
+            startBack((cfg[K_brk_pos] > 0.5f || bFast) && !bClip ? R_POS : R_LIMIT);
           }
         } else if (nowMs - lcLastMs > bLcTimeout) {
           startBack(R_LOADCELL);
@@ -1198,20 +1319,22 @@ struct Machine {
       case B_BACK: {
         if (x.moving || c.moving) break;
         int sz = SIZES[bSize];
+        const char* lost = bXLost ? " (빠르게 달리다 끊어 X 원점을 버림 → HOME x)" : "";
         float fromT = bTouched ? bEndX - bTouchX : bEndX - cfg[KXT[bSize]];
         if (bRes == R_OK) done(jBreak, "OK BREAK F=%.1f X=%.2f", bPeak, bTouched ? bEndX - bTouchX : 0.0f);
+        else if (bRes == R_DRY) done(jBreak, "OK BREAK DRY X=%.2f", bEndX);
         else if (bRes == R_POS) {
           char seen[16];
           if (isnan(bSeenX)) strcpy(seen, "-");
           else snprintf(seen, sizeof(seen), "%.2f", bSeenX);
           done(jBreak, "OK BREAK POS F=%.1f X=%.2f TOUCH=%d SEEN=%s", bPeak, fromT, bTouched ? 1 : 0, seen);
-        } else if (bRes == R_FMAX) done(jBreak, "ERR NOBREAK FMAX F=%.1f", bLastF);
+        } else if (bRes == R_FMAX) done(jBreak, "ERR NOBREAK FMAX F=%.1f%s", bLastF, lost);
         else if (bRes == R_LIMIT) {
           if (bClip) done(jBreak, "ERR NOBREAK LIMIT F=%.1f (x_touch_%d + d가 x_max %.2f를 넘어 정한 거리를 못 감 — d_%d를 줄이기)", bPeak, sz, cfg[K_x_max], sz);
           else done(jBreak, "ERR NOBREAK LIMIT F=%.1f", bPeak);
         } else if (bRes == R_SIGN) {
           if (bComp) done(jBreak, "ERR LOADCELL SIGN (끌림을 뺀 힘이 −3 N 밑 — 끌림 표가 지금과 다름: DRAG %d 다시. 아니면 lc_cpn 부호)", sz);
-          else done(jBreak, "ERR LOADCELL SIGN (밀었는데 힘이 음수 — lc_cpn 부호를 반대로)");
+          else done(jBreak, "ERR LOADCELL SIGN (밀었는데 힘이 음수 — lc_cpn 부호를 반대로)%s", lost);
         } else if (bRes == R_EARLY)
           done(jBreak, "ERR TOUCH EARLY F=%.1f X=%.2f (x_touch보다 먼저 닿음 — PROBE로 다시 재기%s%s)", bLastF, bEndX,
                bXLost ? ", 빠르게 끊어 X 원점을 버림 → HOME x" : "", bComp ? "" : " · 끌림이면 DRAG");
@@ -1234,7 +1357,7 @@ struct Machine {
           homed[AX_X] = false;
           done(jBreak, "ERR XSTUCK X=%.2f (힘이 끌림 표를 안 따라옴 — X가 안 움직인 듯. 12 V까지 껐다 켜고 HOME x)", bEndX);
         }
-        else done(jBreak, "ERR LOADCELL");
+        else done(jBreak, "ERR LOADCELL%s", lost);
         break;
       }
     }
@@ -1254,6 +1377,12 @@ struct Machine {
     lcSeen = true;
     lcCount++;
     lcSat = labs(raw) >= LC_SATURATED;
+    if (ax[AX_X].moving || ax[AX_Z].moving) idleN = idleK = 0;  // 빠른 모드 영점: X · Z가 서 있는 동안의 최근 샘플만
+    else {
+      idleBuf[idleK] = raw;
+      idleK = (uint8_t)((idleK + 1) % TARE_SAMPLES);
+      if (idleN < TARE_SAMPLES) idleN++;
+    }
     if (lcStream) {
       lcSum += raw;
       lcN++;
@@ -1454,6 +1583,7 @@ struct Machine {
       owner[i] = &jHome;
     }
     memcpy(hSeq, seq, 8);
+    for (int i = 0; i < NAX; i++) hDriftOk[i] = false;
     hN = n;
     hIdx = 0;
     hPh = 0;
@@ -1466,6 +1596,7 @@ struct Machine {
   int refCradle() const { return cradleAt((int)cfg[K_cr_k]); }
   // railCell 칸의 목표 스텝 — 맞출 자리(cr_k)에 오는 요람의 보정을 뺀다
   int32_t railTarget() const {
+    if (railTrimOn) return (int32_t)llround((double)railCell * RAIL_STEPS_PER_CELL + railTrim) + zero[AX_RAIL];
     int n = refCradle();
     double off = n ? (double)cfg[KCR[n]] * SPU_RAIL : 0.0;
     return (int32_t)llround((double)railCell * RAIL_STEPS_PER_CELL - off) + zero[AX_RAIL];
@@ -1479,6 +1610,11 @@ struct Machine {
       if (!strcmp(v[2], "0")) si = -1;
       else if ((si = sizeIdx(v[2])) < 0) return reply(port, id, "ERR ARG RAIL <칸> [0|1|2|5|10]");
     }
+    // 보정 mm (12/8): 칸 자리에서 이만큼 더 (+) · 덜 (−) 간 곳에 선다. Pi가 카메라로 본 어긋남을 넣는다.
+    // 주면 요람별 보정 cr은 쓰지 않는다. 안 주면 칸 자리로 (RAIL 0은 지금 보정 그대로).
+    float trim = 0;
+    bool hasTrim = argc > 3;
+    if (hasTrim && (!num(v[3], trim) || fabsf(trim) > RAIL_TRIM_MAX_MM)) return reply(port, id, "ERR ARG RAIL <칸> <크기> [보정 mm ±%.0f]", RAIL_TRIM_MAX_MM);
     if (!canMove(port, id) || !needCal(port, id, K_dir_rail) || !needHomed(port, id, AX_RAIL) || !needIdle(port, id, AX_RAIL)) return;
     if (!lock(port, id, xBack(), "X") || !lock(port, id, clFree(), "CLAMP") || !lock(port, id, axIdle(AX_ROT), "ROT")) return;
     if (!lock(port, id, si < 0 ? axIdle(AX_Z) : zAtLeast(cfg[KZ[si]]), "Z")) return;
@@ -1486,6 +1622,13 @@ struct Machine {
     if (clStep && (!needIdle(port, id, AX_CL) || !switchClear(port, id, AX_CL))) return;
     bool atPass = !clStep || clPass();
     railCell += (int32_t)k;
+    if (hasTrim) {
+      railTrimOn = true;
+      railTrim = (int32_t)lroundf(trim * SPU_RAIL);
+    } else if (k > 0) {
+      railTrimOn = false;
+      railTrim = 0;
+    }
     owner[AX_RAIL] = &jRail;
     if (clStep) owner[AX_CL] = &jRail;
     if (atPass) {  // 이미 지나가는 자리 → 바로 레일
@@ -1550,10 +1693,13 @@ struct Machine {
   }
 
   // BREAK <크기> = 파단. PROBE <크기> = 같은 준비 뒤 천천히 다가가 닿는 위치만 재고 물러남 (x_touch를 채우는 용도)
+  // BREAK <크기> DRY = 시험 순환: BREAK와 같은 조건 · 같은 잡기 · 같은 다가가기 (닿기 x_pre 전까지) → 밀지 않고 물러남
   void cmdBreak(int port, int32_t id, int argc, char** v, bool probe) {
     int si = argc > 1 ? sizeIdx(v[1]) : -1;
-    if (si < 0) return reply(port, id, "ERR ARG %s <1|2|5|10>", probe ? "PROBE" : "BREAK");
-    beginBreak(port, id, si, probe ? BM_PROBE : BM_BREAK, 1);
+    bool dry = !probe && argc == 3 && !strcmp(v[2], "dry");
+    if (si < 0 || argc > 3 || (argc == 3 && !dry))  // 모르는 글자가 붙으면 진짜 BREAK로 가지 않게 거절
+      return reply(port, id, "ERR ARG %s", probe ? "PROBE <1|2|5|10>" : "BREAK <1|2|5|10> [DRY]");
+    beginBreak(port, id, si, probe ? BM_PROBE : BM_BREAK, 1, dry);
   }
   // DRAG = 끌림 표: DRAG (목록) · DRAG <크기> [회수 1~5] (앰플 없이 재기) · DRAG <크기> OFF · DRAG <크기> DUMP
   void cmdDrag(int port, int32_t id, int argc, char** v) {
@@ -1590,13 +1736,13 @@ struct Machine {
     }
     beginBreak(port, id, si, BM_DRAG, passes);
   }
-  void beginBreak(int port, int32_t id, int si, uint8_t mode, int passes) {
+  void beginBreak(int port, int32_t id, int si, uint8_t mode, int passes, bool dry = false) {
     bool probe = mode == BM_PROBE, drag = mode == BM_DRAG, brk = mode == BM_BREAK;
     if (!canMove(port, id)) return;
     if (!needCal(port, id, K_dir_x) || !needCal(port, id, K_dir_cl) || (brk && !needCal(port, id, KXT[si])) ||
-        !needCal(port, id, K_f_max) || !needCal(port, id, K_lc_cpn))
+        (!dry && (!needCal(port, id, K_f_max) || !needCal(port, id, K_lc_cpn))))
       return;
-    if (fabsf(cfg[K_lc_cpn]) < 1.0f) return reply(port, id, "ERR NOCAL lc_cpn (0에 가까움)");
+    if (!dry && fabsf(cfg[K_lc_cpn]) < 1.0f) return reply(port, id, "ERR NOCAL lc_cpn (0에 가까움)");
     if (!needHomed(port, id, AX_X) || !needHomed(port, id, AX_CL)) return;
     if (jBreak.st) return reply(port, id, "ERR BUSY BREAK");
     if (!lock(port, id, axIdle(AX_RAIL), "RAIL")) return;  // 레일 작업이 클램프도 쥐고 있어 BUSY보다 먼저 알림
@@ -1612,7 +1758,7 @@ struct Machine {
     if (!lock(port, id, homed[AX_Z] && axIdle(AX_Z) && fabsf(posU(AX_Z) - cfg[KZ[si]]) <= POS_TOL, "Z")) return;
     if (!lock(port, id, svState == (si == 0 ? 1 : 2), "SERVO")) return;
     if (!lock(port, id, xBack(), "X") || !lock(port, id, clFree(), "CLAMP")) return;
-    if (!lcAlive()) return reply(port, id, "ERR LOADCELL (값이 안 오거나 끝값 · 굳은 값 — LC로 확인)");
+    if (!dry && !lcAlive()) return reply(port, id, "ERR LOADCELL (값이 안 오거나 끝값 · 굳은 값 — LC로 확인)");
     bSize = si;
     bProbe = probe;
     bDrag = drag;
@@ -1622,13 +1768,16 @@ struct Machine {
     bBase = lcRaw;
     bBaseX = posU(AX_X);
     bTareOn = bWaiting = bXLost = false;
+    bFast = brk && fastOn() && !dry;  // DRY는 빠른 모드에서도 보통 BREAK처럼 닿기 직전 자리까지 가서 선다
+    bDry = dry;
     bStuckN = 0;
     bRes = R_NONE;
     if (drag) dragSetup(si, pre, end, passes);
     owner[AX_X] = owner[AX_CL] = &jBreak;
     start(jBreak, port, id, B_CLOSE);
     moveTo(AX_CL, cfg[KCL[si]], cfg[K_cl_v]);
-    moveTo(AX_X, pre, cfg[K_x_v]);
+    if (bFast) planFast();  // X는 후퇴 자리에서 잡기가 끝날 때에 맞춰 출발
+    else moveTo(AX_X, pre, cfg[K_x_v]);
   }
 
   void armGuard() {  // 로드셀이 살아 있고 보정돼 있으면 손 이동에도 힘 한계를 건다
@@ -1709,7 +1858,7 @@ struct Machine {
   }
 
   void cmdStatus(int port, int32_t id) {
-    char st[80], hm[8] = "", nb[200], warn[40] = "";
+    char st[80], hm[8] = "", nb[200], warn[64] = "";
     if (stopped) snprintf(st, sizeof(st), "STOPPED:%s", stopWhy);
     else if (anyJob()) {
       strcpy(st, "BUSY:");
@@ -1729,6 +1878,7 @@ struct Machine {
     if (cfg[K_door_ignore] > 0.5f) strcat(warn, "DOOR_IGNORE");
     if (cfg[K_lock_ignore] > 0.5f) strcat(warn, warn[0] ? "+LOCK_IGNORE" : "LOCK_IGNORE");
     if (cfg[K_jog_free] > 0.5f) strcat(warn, warn[0] ? "+JOG_FREE" : "JOG_FREE");
+    if (cfg[K_fast] > 0.5f) strcat(warn, warn[0] ? "+FAST" : "FAST");
     if (lcBad) strcat(warn, warn[0] ? "+LC_STUCK" : "LC_STUCK");  // 로드셀 값이 굳음 (선 · HX711)
     char b[600];
     snprintf(b, sizeof(b),
@@ -1764,6 +1914,10 @@ struct Machine {
       stopped = false;
       stopWhy[0] = 0;
     }
+    if (k == K_fast && val < 0.5f && !stopped && !doorOpen() && homed[AX_CL] && posU(AX_CL) > restPos() + POS_TOL) {
+      moveTo(AX_CL, restPos(), cfg[K_cl_v]);  // 연속이 끝남 → 평소처럼 쉬는 자리 (12/6 박도울: 평소엔 벌려 두지 않음)
+      return reply(port, id, "OK SET fast = 0 (저장 안 됨) · 클램프 쉬는 자리 %.1f로", restPos());
+    }
     if (isnan(val)) reply(port, id, "OK SET %s = 빈칸", CFG[k].name);
     else reply(port, id, "OK SET %s = %g%s", CFG[k].name, val, CFG[k].keep ? " (SAVE 해야 남음)" : " (저장 안 됨)");
   }
@@ -1783,14 +1937,15 @@ struct Machine {
     static const char* H[] = {
         "── ampt3 명령 (#n을 앞에 붙이면 답에도 붙음) ──",
         "HOME [x|z|cl|rail]   원점: X → 클램프 → Z → Z 10 mL 높이 → 서보 → 레일 홀. k0을 비우고!",
-        "RAIL <칸> [크기]     칸만큼 앞으로 (0 = 끊긴 이동을 마저). 크기 = k0을 지나는 가장 큰 앰플 (0 = 없음, 빼면 10)",
-        "ZSET <크기> · SERVO <크기> · ALIGN <deg> · BREAK <크기>     크기 = 1 · 2 · 5 · 10",
+        "RAIL <칸> [크기] [보정 mm]  칸만큼 앞으로 (0 = 끊긴 이동을 마저). 크기 = k0을 지나는 가장 큰 앰플 (0 = 없음, 빼면 10). 보정 = 칸 자리에서 더 · 덜",
+        "ZSET <크기> · SERVO <크기> · ALIGN <deg> · BREAK <크기> [DRY = 밀지 않음]     크기 = 1 · 2 · 5 · 10",
         "PROBE <크기>         X가 닿는 위치 재기: 잡고 → 천천히 다가가 2 N에서 멈춤 → 위치를 알려 주고 물러남",
         "DRAG <크기> [회수]   앰플 없이 BREAK처럼 밀어 X 자리별 끌림을 잼 → BREAK · PROBE가 뺌 (SAVE로 남김) · DRAG · DRAG <크기> OFF|DUMP",
         "STOP · RESUME · STATUS · POS · FREE (모터 풀기)",
         "JOG <x|z|cl|rail|rot> <거리> [속도] · GO <x|z|cl> <위치> [속도]",
         "LC (힘 흘리기) · TARE · HALL (홀 흘리기) · SERVO US <us> · SERVO OFF",
         "SET <이름> <값|?> · GET <이름> · CONFIG · SAVE · DEFAULTS",
+        "SET fast 1          연속 동작 빠른 모드 (저장 안 됨): 영점 미리 · 끝까지 한 번에 x_fast_v · 깬 뒤 클램프 cl_open · 0이면 쉬는 자리로",
         "답: OK … / ERR BUSY · LOCK <무엇> · NOCAL <이름> · NOTHOMED <축> · STOPPED · RANGE · ARG",
     };
     for (const char* s : H) emit(port, "%s", s);

@@ -48,7 +48,7 @@ test('절차마다 틀이 쓰는 칸이 다 있다', () => {
           if (o.cmds) assert.ok(o.cmds(c).every((x) => typeof x === 'string' && !/undefined|null|NaN/.test(x)), `${at}: 답이 보내는 명령`);
           if (o.push) assert.equal(o.push(c).length, 2);
         }
-        if (s.custom) assert.ok(['save', 'cradles'].includes(s.custom), `${at}: custom`);
+        if (s.custom) assert.ok(['save', 'cradles', 'camref'].includes(s.custom), `${at}: custom`);
       }
     }
   }
@@ -80,4 +80,19 @@ test('절차가 만드는 명령은 가짜 Pico가 알아듣는다 (ERR ARG · �
     }
     for (const cmd of seen) assert.ok(/^(BREAK|DRAG|HOME|RAIL|JOG|GO|ZSET|ALIGN|SET|SERVO|HALL) /.test(`${cmd} `), `알려진 명령: ${cmd}`);
   } finally { pico.stop?.(); }
+});
+
+test('앰플 기준점: 레일을 움직인 양과 사진 속 이동으로 카메라 방향을 잡는다', async () => {
+  const { dirFromJog, offFromRef } = await import('../js/camref.js');
+  assert.equal(dirFromJog(0.5, 0.49), 1);
+  assert.equal(dirFromJog(0.5, -0.47), -1);
+  assert.equal(dirFromJog(-2, 1.9), -1);
+  assert.equal(dirFromJog(0.1, 0.1), 0, '너무 작은 이동은 안 씀 (사진 잡음)');
+  assert.equal(dirFromJog(56, 3), 0, '칸을 넘는 이동은 다른 요람이 보임');
+  assert.equal(dirFromJog(0.5, 0.05), 0, '거의 안 움직임 = 안 돈 것');
+  assert.equal(dirFromJog(0.5, null), 0);
+  assert.equal(offFromRef(41.0, 40.5, 1), 0.5);
+  assert.equal(offFromRef(41.0, 40.5, -1), -0.5);
+  assert.equal(offFromRef(41.0, null, 1), null);
+  assert.equal(offFromRef(41.0, 40.5, 0), null);
 });

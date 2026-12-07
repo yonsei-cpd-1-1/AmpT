@@ -9,6 +9,7 @@
   pico   Pico STATUS 한 번 (link = ok · wait · off)
   ev     Pico가 먼저 보낸 EV 줄
   run    진행 (처리 개수 · 시간)
+  seq    순서 프로그램 상태 (state = boot · nohome · homing · ready · moving · run · pause · error, text = 화면에 띄울 한 줄)
   cam    카메라 노출 · 게인
   stat   서버 속도 (fps · 판정 Hz · ms)
 """
@@ -99,5 +100,7 @@ def look_msg(look, frame_seq: int, ts: float, ms: float, stable: bool, moving: b
         "ppm": round(ppm, 3), "tip_y": _r(look.tip_y), "neck_y": _r(look.neck_y), "base_y": _r(base_y),
         "axis_x": _r(_axis_x(look, base_y)), "zone": list(look.zone) if look.zone else None,
         "outline": _outline(look), "blobs": blobs, "chosen": chosen,
+        "cx_mm": _r(getattr(look, "cx_mm", None), 2), "shift_mm": _r(getattr(look, "shift_mm", None), 2),
+        "edge": bool(getattr(look, "edge", False)),
         "bg": list(look.background), "gains": list(look.gains), "clipped": round(float(look.clipped), 3),
     }

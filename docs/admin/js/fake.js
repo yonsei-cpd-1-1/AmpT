@@ -220,6 +220,7 @@ export class FakePico {
       if (this.cfg.door_ignore > 0.5) s += ' !DOOR_IGNORE';
       if (this.cfg.lock_ignore > 0.5) s += ' !LOCK_IGNORE';
       if (this.cfg.jog_free > 0.5) s += ' !JOG_FREE';
+      if (this.cfg.fast > 0.5) s += ' !FAST';
     }
     this.emit(s);
   }
@@ -353,6 +354,7 @@ export class FakePico {
     if (this.cfg.door_ignore > 0.5) warn.push('DOOR_IGNORE');
     if (this.cfg.lock_ignore > 0.5) warn.push('LOCK_IGNORE');
     if (this.cfg.jog_free > 0.5) warn.push('JOG_FREE');
+    if (this.cfg.fast > 0.5) warn.push('FAST');
     const swCl = this.homed.cl && this.ax.cl.pos >= this.cfg.cl_home - 1e-6 ? 1 : 0;
     const enA = this.t - this.enALast < this.cfg.en_idle_ms ? 'A' : '';
     const enB = this.homed.rail || this.ax.rail.moving ? 'B' : '';
@@ -378,6 +380,11 @@ export class FakePico {
     const di = ['dir_x', 'dir_z', 'dir_cl', 'dir_rail', 'dir_rot'].indexOf(k.name);
     if (di >= 0) this.homed[AX[di]] = false;                   // 방향이 바뀌면 원점을 다시
     if (k.name === 'door_ignore' && val > 0.5 && this.stopped && this.stopWhy === 'DOOR') { this.stopped = false; this.stopWhy = ''; }
+    // 빠른 모드를 끄면 클램프가 쉬는 자리로 (machine.h cmdSet)
+    if (k.name === 'fast' && val < 0.5 && !this.stopped && !this.doorOpen && this.homed.cl && this.ax.cl.pos > this.restPos() + POS_TOL) {
+      this.move({ dead: null }, 'cl', this.restPos(), this.cfg.cl_v).catch(() => {});
+      return R(`OK SET fast = 0 (저장 안 됨) · 클램프 쉬는 자리 ${this.restPos().toFixed(1)}로`);
+    }
     if (val === null) return R(`OK SET ${k.name} = 빈칸`);
     return R(`OK SET ${k.name} = ${fmtG(val)}${k.keep ? ' (SAVE 해야 남음)' : ' (저장 안 됨)'}`);
   }
@@ -471,7 +478,7 @@ export class FakePico {
       if (!atPass) await this.move(job, 'cl', c.cl_open, c.cl_v);
       const n = this.cradleAt(c.cr_k);
       await this.move(job, 'rail', this.railCell * CELL - (n ? c[`cr_${n}`] : 0), c.rail_v);
-      if (clStep) await this.move(job, 'cl', this.restPos(), c.cl_v);
+      if (clStep && !(c.fast > 0.5)) await this.move(job, 'cl', this.restPos(), c.cl_v);   // 빠른 모드: 벌린 채 (BREAK가 거기서 잡음)
       return `OK RAIL CELL=${this.railCell} CRADLE=${this.cradleAt(c.cr_k)}`;
     });
   }
@@ -548,14 +555,19 @@ export class FakePico {
     const clip = brk && c[kxt] + d > c.x_max + 1e-4;
     const comp = !drag && this.drag.has(size);
     const touch = this.blank(kxt) ? 11.5 : c[kxt];             // 가짜 앰플이 실제로 닿는 자리
+    const fast = brk && c.fast > 0.5;                          // 빠른 모드 (protocol3 7절)
     this.run('BREAK', tag, ['x', 'cl'], async (job) => {
       const x = this.ax.x;
-      const vPush = probe ? Math.min(c.x_probe_v, c.x_push_v10) : Math.min(c.x_push_v, c.x_push_v10);   // 로드셀 10 Hz 보드
-      await Promise.all([this.move(job, 'cl', c[`cl_${size}`], c.cl_v), this.move(job, 'x', pre, c.x_v)]);
+      const vPush = fast ? c.x_fast_v : probe ? Math.min(c.x_probe_v, c.x_push_v10) : Math.min(c.x_push_v, c.x_push_v10);   // 로드셀 10 Hz 보드
+      if (fast) {  // 영점은 후퇴 자리에서 미리, X는 잡기가 끝나고 0.08초 뒤에 닿게 출발해 끝까지 한 번에
+        const tCl = Math.abs(c[`cl_${size}`] - this.ax.cl.pos) / c.cl_v * 1000;
+        this.move(job, 'cl', c[`cl_${size}`], c.cl_v).catch(() => {});
+        await this.sleep(job, Math.max(0, tCl + 80 - (touch - x.pos) / vPush * 1000));
+      } else await Promise.all([this.move(job, 'cl', c[`cl_${size}`], c.cl_v), this.move(job, 'x', pre, c.x_v)]);
       let res = '', peak = 0, touched = false, touchX = NaN, lastF = 0;
       for (let pass = 0; pass < (drag ? passes : 1); pass++) {
         if (pass) await this.move(job, 'x', pre, c.x_v);
-        await this.sleep(job, 700);                             // 영점 샘플 8개
+        if (!fast) await this.sleep(job, 700);                  // 영점 샘플 8개 (빠른 모드는 후퇴 자리에서 미리)
         const startX = x.pos, t0 = this.t;
         const going = this.move(job, 'x', probe ? c.x_max : end, vPush);
         let arrived = false;
@@ -580,12 +592,12 @@ export class FakePico {
         if (res) { x.moving = false; x.done = x.fail = null; break; }
       }
       const endX = x.pos;
-      if (!res) res = drag ? 'DRAG' : probe ? 'NOTOUCH' : clip || c.brk_pos < 0.5 ? 'LIMIT' : 'POS';
+      if (!res) res = drag ? 'DRAG' : probe ? 'NOTOUCH' : clip || (c.brk_pos < 0.5 && !fast) ? 'LIMIT' : 'POS';
       if (res === 'POS') this.emit(`EV BREAK POS F=${peak.toFixed(1)}`);
       else if (res === 'LIMIT') this.emit(`EV NOBREAK F=${peak.toFixed(1)} LIMIT`);
       else if (res === 'FMAX') this.emit(`EV NOBREAK F=${lastF.toFixed(1)} FMAX`);
       this.force = 0;
-      await Promise.all([this.move(job, 'x', c.x_park, c.x_v), this.move(job, 'cl', this.restPos(), c.cl_v)]);
+      await Promise.all([this.move(job, 'x', c.x_park, c.x_v), this.move(job, 'cl', fast && res === 'POS' ? c.cl_open : this.restPos(), c.cl_v)]);
       const fromT = touched ? endX - touchX : endX - (this.blank(kxt) ? endX : c[kxt]);
       switch (res) {
         case 'POS': return `OK BREAK POS F=${peak.toFixed(1)} X=${fromT.toFixed(2)} TOUCH=${touched ? 1 : 0} SEEN=-`;

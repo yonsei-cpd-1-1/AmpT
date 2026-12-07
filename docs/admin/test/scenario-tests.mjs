@@ -16,7 +16,7 @@ export default async function run(p) {
   await p.until(`window.ampt.pico.link === 'on' && window.ampt.S.cfgOk`);
   await p.js(`await window.ampt.run('SET door_ignore 1'); if (window.ampt.pico.status?.st === 'STOPPED') await window.ampt.run('RESUME');`);
   await p.shot('20_tests_list');
-  p.check(await p.js(`return document.getElementById('nav-tests').textContent;`) === '0 / 6', '메뉴에 0 / 6');
+  p.check(await p.js(`return document.getElementById('nav-tests').textContent;`) === '0 / 7', '메뉴에 0 / 7');
 
   // ── 시험 5 ──
   await p.click('시험 5 — 레일 한 바퀴');

@@ -376,6 +376,36 @@ td.def { font: 500 17px var(--num); color: var(--dim); }
 .crs .cur { box-shadow: inset 0 0 0 2px var(--acc); color: var(--acc); }
 .crs .cur i { color: var(--white); }
 .now .diff { max-width: 600px; }
+/* 앰플 기준점 (camref.js): 왼쪽 카메라 사진 · 오른쪽 숫자와 레일 버튼 */
+.cref { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 22px; margin-top: 20px; max-width: 760px; align-items: start; }
+.cref-pic { display: block; width: 100%; aspect-ratio: 75 / 93; background: var(--well); border-radius: 6px; box-shadow: inset 0 0 0 1px var(--rule); }
+.cref-pic .shade { fill: rgba(6, 14, 16, .62); }
+.cref-pic .base { stroke: var(--dim); stroke-width: .25; stroke-dasharray: 1 1; }
+.cref-pic .glass polygon, .cref-pic .glass rect { fill: rgba(201, 138, 59, .22); stroke: var(--glass); stroke-width: .3; }
+.cref-pic .ref { stroke: var(--acc); stroke-width: .45; stroke-dasharray: 1.6 1; }
+.cref-pic .cur { stroke: var(--warn); stroke-width: .45; }
+.cref-pic .cur.stale { opacity: .4; }
+.cref-legend { display: flex; gap: 16px; margin-top: 8px; font-size: 12.5px; color: var(--sub); }
+.cref-legend .k::before { content: ""; display: inline-block; width: 14px; height: 0; margin: 0 6px 3px 0; vertical-align: middle; border-top: 2px solid var(--warn); }
+.cref-legend .k.ref::before { border-top: 2px dashed var(--acc); }
+.cref-nums { margin: 0; }
+.cref-nums > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--rule); }
+.cref-nums dt { font-size: 13.5px; color: var(--sub); }
+.cref-nums dd { margin: 0; text-align: right; }
+.cref-nums .num { font: 600 30px/1 var(--num); color: var(--white); }
+.cref-nums small { font-size: 12px; color: var(--dim); margin-left: 6px; }
+.cref-nums .txt { font-size: 14px; color: var(--body); }
+.cref .hint { margin-top: 10px; font-size: 13.5px; color: var(--sub); }
+.cref-jog { margin-top: 16px; }
+.cref-jog > span { display: block; font-size: 13.5px; color: var(--dim); margin-bottom: 7px; }
+.cref-jog .row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.cref-jog .row .btn { min-width: 54px; font-variant-numeric: tabular-nums; }
+.cref-tip { display: block; font-size: 12.5px; color: var(--dim); margin-top: 12px; }
+.cref .did { margin-top: 12px; }
+.cref .note:empty { display: none; }
+.cref-noaddr { padding: 12px 14px; border-radius: 6px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--rule); margin-bottom: 12px; }
+.cref-noaddr p { font-size: 14px; color: var(--body); margin-bottom: 10px; }
+@media (max-width: 1180px) { .cref { grid-template-columns: 1fr; } .cref-pic { max-width: 320px; } }
 .live { grid-column: -2; border-left: 1px solid var(--rule); padding: 0 0 116px 28px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
 .live h4 { font-size: 15px; color: var(--sub); font-weight: 500; }
 .live .big { font: 600 60px/1 var(--num); color: var(--white); margin-top: 8px; min-height: 60px; white-space: nowrap; }

@@ -1,6 +1,7 @@
-"""Pico (펌웨어 ampt3) 줄 읽기 — 읽기 전용.
+"""Pico (펌웨어 ampt3) 줄 읽기 + 순서 프로그램이 쓰는 명령 보내기.
 
-이 모듈이 Pico로 보내는 것은 `#n STATUS` 한 가지뿐이다 (PicoLink._ask). 움직이는 명령은 보내지 않는다.
+보는 화면만 띄울 때 Pico로 나가는 것은 `#n STATUS` 한 가지다 (PicoLink._ask).
+움직이는 명령은 순서 프로그램 (live/seq.py, `--seq`로 켰을 때만)이 request() · post()로 보낸다.
 - EV 줄 (파단 · 문 · 홀)은 Pico가 USB · UART 양쪽에 늘 보내므로, 묻지 않아도 받는다 → 처리 개수
 - STATUS는 물어야 온다. UART로 물은 답은 맥 USB 창에도 찍히므로 기본은 꺼 두고
   `tools/live.sh poll on`으로 켠다 (config.POLL_FLAG 파일이 있으면 묻는다). 늘 `#n`을 붙인다
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import re
 import threading
 import time
@@ -113,6 +115,17 @@ def _parse_ev(s: str) -> dict:
     return d
 
 
+class PicoGone(Exception):
+    """보낸 명령의 답을 못 받음 (선이 빠짐 · Pico가 꺼짐 · 시간 초과)."""
+
+
+class _Req:
+    def __init__(self, cmd: str, wait: bool):
+        self.cmd, self.wait = cmd, wait
+        self.ev = threading.Event()
+        self.reply: str | None = None
+
+
 class Run:
     """진행: 처리 개수 · 개당 시간 · 전체 시간. 모두 Pico가 보낸 줄로만 센다 (지어내지 않는다).
 
@@ -189,6 +202,46 @@ class PicoLink(threading.Thread):
         self._pending: tuple[int, float] | None = None
         self._busy = False
         self._err = ""
+        self._cmdq: queue.Queue[_Req] = queue.Queue()
+        self._wait: dict[int, _Req] = {}
+        self.status: dict | None = None        # 마지막 STATUS (순서 프로그램이 본다)
+        self.ready_n = 0                       # READY 줄을 본 횟수 (Pico가 다시 켜졌는지)
+        self.sent: list[str] = []              # 보낸 명령 기록 (시험 · /seq)
+
+    # ----- 순서 프로그램 쪽 (다른 스레드에서 부른다) -----
+    def request(self, cmd: str, timeout: float = 10.0) -> str:
+        """명령 한 줄을 보내고 같은 번호의 답 한 줄 ('OK …' · 'ERR …', 꼬리표 뺀 것)을 돌려준다."""
+        r = _Req(cmd, True)
+        self._cmdq.put(r)
+        if not r.ev.wait(timeout) or r.reply is None:
+            raise PicoGone(cmd)
+        return r.reply
+
+    def post(self, cmd: str):
+        """답을 기다리지 않고 보낸다 (STOP)."""
+        self._cmdq.put(_Req(cmd, False))
+
+    def _send_cmds(self, tr):
+        while True:
+            try:
+                r = self._cmdq.get_nowait()
+            except queue.Empty:
+                return
+            self._tag = self._tag % 999 + 1
+            if r.wait:
+                self._wait[self._tag] = r
+            self.sent = (self.sent + [r.cmd])[-400:]
+            tr.write(f"#{self._tag} {r.cmd}\n".encode())
+
+    def _fail_waiters(self):
+        for r in list(self._wait.values()):
+            r.ev.set()
+        self._wait.clear()
+        while True:
+            try:
+                self._cmdq.get_nowait().ev.set()
+            except queue.Empty:
+                return
 
     def stop(self):
         self._halt.set()
@@ -221,6 +274,7 @@ class PicoLink(threading.Thread):
                     log.warning("Pico: %s", e)
                 self._say("off")
             finally:
+                self._fail_waiters()
                 if tr is not None and tr is not self._given:
                     try:
                         tr.close()
@@ -248,6 +302,7 @@ class PicoLink(threading.Thread):
                 for ln in lines:
                     self._handle(ln.decode("utf-8", "replace"))
                 buf = buf[-2000:]
+            self._send_cmds(tr)
             now = time.monotonic()
             if self.polling():
                 if self._pending and now - self._pending[1] > L.POLL_TIMEOUT_S:
@@ -268,12 +323,20 @@ class PicoLink(threading.Thread):
             return
         p = parse_line(line)
         now = self.hub.ts()
+        if p["tag"] in self._wait and p["k"] != "echo":       # 순서 프로그램이 보낸 명령의 답
+            r = self._wait.pop(p["tag"])
+            r.reply = p["raw"]
+            r.ev.set()
+            if p["k"] == "status":
+                self.status = p
+            return
         if p["k"] == "status":
             if not self._pending or p["tag"] != self._pending[0]:
                 return                          # 우리가 물은 것이 아님
             self._pending = None
             self._busy = p["st"] == "BUSY"
             self.link = "ok"
+            self.status = p
             if p.get("loop") is not None:
                 self.loop_us = (self.loop_us + [p["loop"]])[-240:]
             msg = {"t": "pico", "link": "ok", "ts": round(now, 3)}
@@ -288,6 +351,7 @@ class PicoLink(threading.Thread):
             if self.run_state.on_ev(p["kind"], now):
                 self.hub.state(self.run_state.msg(now))
         elif p["k"] == "ready":
+            self.ready_n += 1
             self.hub.event({"t": "ev", "ts": round(now, 3), "kind": "READY", "raw": p["raw"]})
 
     def _say(self, link: str):

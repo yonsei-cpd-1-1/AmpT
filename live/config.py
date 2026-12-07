@@ -37,7 +37,37 @@ POLL_FLAG = "~/.ampt_live_poll"   # 이 파일이 있으면 STATUS를 묻는다 
 RUN_JOBS = ("RAIL", "ALIGN", "BREAK")   # 이 작업이 시작되면 시간 재기 시작. HOME이 시작되면 개수 · 시간을 지운다
 
 # ---------- 진행 ----------
-CRADLES = 6              # 요람 수 (D-122)
+CRADLES = 4              # 요람 수 (D-128, 12/8)
+
+# ---------- 순서 프로그램 (live/seq.py, `--seq`로 켠다) ----------
+# 요람이 달린 칸. 자석 요람 = 0, 그 뒤를 따라오는 칸이 1, 2 … 7 (펌웨어 요람 번호와 같다. HOME 직후 요람 0은 k3, k6에는 5번 칸).
+# 요람을 손으로 달아 칸 자리에서 어긋나 있어도 된다 — 카메라가 볼 수 있는 ±15 mm 안이면 스스로 맞춘다.
+# 더 어긋난 요람은 SEQ_SLOT_OFF에 대강의 값 (mm, + = 칸 자리보다 앞쪽)을 적는다.
+SEQ_SLOTS = (0, 1, 2, 3, 4, 5, 6, 7)   # ★ 쓰는 칸만 남기면 빈 칸에서 멈추지 않는다 (예: (0, 2, 4, 6))
+SEQ_SLOT_OFF: dict[int, float] = {}
+K6_TO_K0_MM = 112.0      # ★ 정렬 자리 (k6 클러치 가운데) → 파단 자리 (k0)까지 레일 거리. 기계에서 한 번 맞춘다
+SEQ_LOOK = True          # False = 카메라 없이 (칸 자리 + SEQ_SLOT_OFF로만 보내고 SEQ_BLIND_SIZE로 깬다)
+SEQ_BLIND_SIZE = "1"
+SEQ_ALIGN = True         # 정렬 자리에 세운 뒤 점을 푸셔 쪽으로 돌린다 (ALIGN). 돌릴 때마다 다시 찍고,
+                         # 퍽이 모터보다 덜 도는 비율을 배워 더 돌린다 (vision/v3/align.py · config.py ROT_*)
+SEQ_SLIP_FILE = "~/.ampt_rot_ratio"   # 배운 비율을 남겨 프로그램이 다시 떠도 이어 쓴다 (None = 안 남김)
+SEQ_SHORT_MM = 3.0       # 정렬 자리에 일부러 이만큼 못 미치게 보낸다 (마무리를 늘 앞으로 — 뒤로 돌린 뒤의 유격을 없앰)
+SEQ_BACK_MM = 2.0        # 지나쳤으면 이만큼 더 물러났다가 앞으로 와서 선다
+SEQ_TOL_MM = 0.3         # 정렬 자리에서 이 안이면 맞은 것 (남은 어긋남은 파단 자리로 보낼 때 뺀다)
+SEQ_FINE_TRIES = 4       # 자리 맞추기 한도
+SEQ_SETTLE_S = 0.15      # 레일이 멈춘 뒤 이만큼 지나 노출을 시작한 사진부터 본다
+SEQ_K0_WINDOW_MM = 30.0  # 레일 이동 중 파단 자리 앞뒤 이 안을 지나는 앰플 크기로 Z 높이를 정한다 (v3.9b B6: ±17 + 여유)
+SEQ_MAX_SIZE = "5"       # 아직 안 본 앰플은 이 크기로 본다 (10 mL은 뺌, D-121)
+SEQ_DRY = False          # 시험 순환 (D-132): 켜면 깨지 않고 (BREAK <크기> DRY = 잡고 닿기 직전까지) 멈출 때까지 돈다.
+                         #   보통은 프로그램을 띄운 채 tools/live.sh dry on|off로 켜고 끈다 (이 값은 켤 때의 처음 값)
+SEQ_DRY_SCRAMBLE_DEG = (120.0, 300.0)   # 시험 순환 두 바퀴째부터 정렬 전에 모터를 이만큼 (방향 무작위) 돌려
+                                        #   점을 흩뜨린다 → 정렬도 매번 시험 (None = 안 흩뜨림)
+SEQ_FAST = True          # 펌웨어 0.2면 연속 · 단발을 빠른 모드로 (D-126)
+SEQ_FAST_OFF_S = 1.0     # 빠른 모드를 끈 뒤 클램프가 쉬는 자리로 돌아올 때까지 기다림
+LONG_PRESS_S = 1.0       # '길게'
+BTN_PIN = 17             # 버튼 (Pi 11번 핀)
+TOGGLE_PIN = 27          # 토글 (Pi 13번 핀)
+TOGGLE_CONT_CLOSED = True   # ★ 토글이 닫힘 (LOW)일 때 연속이면 True, 반대로 달렸으면 False
 
 # ---------- 저장 ----------
 SNAP_DIR = "~/k6"        # 도구 쪽 /snap이 원본 사진 + 판정을 저장하는 곳

@@ -56,6 +56,9 @@ class Look:
     diameter_mm: float | None = None
     height_mm: float | None = None   # 기준선(퍽 앞 테두리) 위 끝 높이
     neck_mm: float | None = None     # 기준선 위 목 (어깨 바로 위 가장 잘록한 곳) 높이
+    cx_mm: float | None = None       # 몸통 가운데 — 세운 사진 왼쪽 끝에서 (mm)
+    shift_mm: float | None = None    # 기준선에서 레일 방향으로 어긋난 양 (+ = 파단 자리 쪽으로 더 가 있음)
+    edge: bool = False               # 유리가 찾는 범위 끝에 닿음 (잘렸을 수 있어 shift_mm을 믿지 말 것)
     dot: str = "none"                # front · back · none
     dot_deg: float | None = None     # 앞쪽 점 각도 (원근 보정)
     align_deg: float | None = None   # Pico ALIGN에 보낼 값. 0 = 이미 정렬됨
@@ -267,6 +270,19 @@ def analyze(img: np.ndarray, already_upright: bool = False) -> Look:
         return look
     dia = float(np.percentile(body, C.BODY_PCT))
     look.diameter_mm = round(dia, 2)
+
+    # 좌우 위치: 몸통 구간에서 폭이 거의 다 보이는 줄 (퍽 날개에 안 가린 줄)의 좌우 끝 가운데
+    lc, rc = _spans(comp)
+    zr = np.arange(max(z0, tip), min(z1, len(width)))
+    zr = zr[(lc[zr] >= 0) & (width[zr] >= 0.9 * dia)]
+    if zr.size:
+        cx = float(np.median((lc[zr] + rc[zr] + 1) / 2.0)) * k
+        ref = C.REF_X_MM if C.REF_X_MM is not None else comp.shape[1] * k / 2.0
+        look.cx_mm = round(cx, 2)
+        look.shift_mm = round(C.SHIFT_SIGN * (cx - ref), 2)
+        w_s = comp.shape[1]
+        e = C.EDGE_MM / k
+        look.edge = bool(lc[zr].min() <= C.SEARCH_X[0] * w_s + e or rc[zr].max() >= C.SEARCH_X[1] * w_s - 1 - e)
 
     # 크기 · 새 · 열림
     group = {n: v for n, v in C.SIZES.items() if v[0][0] <= dia < v[0][1]}

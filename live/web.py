@@ -35,6 +35,9 @@ def viewer_app(hub: Hub) -> web.Application:
         if not resp.prepared:
             font = request.path.endswith(".woff2")
             resp.headers.setdefault("Cache-Control", "public, max-age=86400" if font else "no-cache")
+            if request.path in ("/api/state", "/frame.jpg"):       # 관리자 웹 '앰플 기준점'이 읽는다 (읽기만, 12/8)
+                resp.headers["Access-Control-Allow-Origin"] = "*"
+                resp.headers["Access-Control-Expose-Headers"] = "X-Frame"
         return resp
 
     async def index(request):
@@ -53,7 +56,7 @@ def viewer_app(hub: Hub) -> web.Application:
         return web.json_response(body, dumps=dumps)
 
     async def frame(request):
-        f = hub.http_frame()
+        f = hub.http_frame("full" if request.query.get("q") == "full" else "mid")
         if not f:
             return web.Response(status=503, text="no frame yet")
         return web.Response(body=f[1], content_type="image/jpeg",
@@ -72,7 +75,7 @@ def viewer_app(hub: Hub) -> web.Application:
     return app
 
 
-def tool_app(hub: Hub, look_loop=None, pico=None, cam=None, preview=None) -> web.Application:
+def tool_app(hub: Hub, look_loop=None, pico=None, cam=None, preview=None, seq=None, inputs=None) -> web.Application:
     async def snap(request):
         """지금 사진 원본 + 판정을 저장 (기계에서 다시 맞출 때). vision.v3.shoot과 같은 이름 규칙."""
         if look_loop is None or look_loop.last is None:
@@ -113,7 +116,7 @@ def tool_app(hub: Hub, look_loop=None, pico=None, cam=None, preview=None) -> web
         if lk:
             body["look"] = {k: lk.get(k) for k in ("state", "size", "diameter_mm", "height_mm", "neck_mm", "dot",
                                                     "dot_deg", "align_deg", "why", "ms", "stable", "bg", "gains",
-                                                    "clipped", "ppm")}
+                                                    "clipped", "ppm", "cx_mm", "shift_mm", "edge")}
         if pico is not None:
             lu = pico.loop_us
             body["pico"] = {"link": pico.link, "poll": pico.polling(), "status": hub.snap.get("pico"),
@@ -140,7 +143,55 @@ def tool_app(hub: Hub, look_loop=None, pico=None, cam=None, preview=None) -> web
         sid = C2.read()
         return web.json_response({"ok": True, "on": bool(sid), "push": C2.push_url(sid) if sid else None}, dumps=dumps)
 
+    # ----- 순서 프로그램 (--seq) -----
+    def need_seq():
+        return None if seq is not None else web.json_response({"ok": False, "why": "--seq 없이 떠 있음"}, status=409, dumps=dumps)
+
+    async def seq_get(request):
+        return need_seq() or web.json_response(seq.snapshot(), dumps=lambda o: json.dumps(o, ensure_ascii=False, indent=1))
+
+    async def seq_press(request):
+        """선 없이 버튼 누르기 (시험 · 버튼이 고장 났을 때)."""
+        if seq is None:
+            return need_seq()
+        inputs.press(request.match_info["kind"])
+        return web.json_response({"ok": True, "state": seq.state, "text": seq.text}, dumps=dumps)
+
+    async def seq_mode(request):
+        if seq is None:
+            return need_seq()
+        inputs.set_mode(request.match_info["mode"])
+        return web.json_response({"ok": True, "mode": seq.mode}, dumps=dumps)
+
+    async def seq_dry(request):
+        """시험 순환 켜고 끄기 (D-132). 준비 · 원점 전에서만 바뀐다."""
+        if seq is None:
+            return need_seq()
+        seq.on_input("dry", request.match_info["onoff"] == "on")
+        return web.json_response({"ok": True, "dry": seq.dry, "state": seq.state, "text": seq.text}, dumps=dumps)
+
+    async def pico_cmd(request):
+        """Pico에 명령 한 줄을 보내고 답을 돌려준다 (기계에서 값 맞출 때. ssh로만 닿는다)."""
+        if pico is None:
+            return web.json_response({"ok": False, "why": "--pico 없이 떠 있음"}, status=409, dumps=dumps)
+        c = request.query.get("c", "").strip()
+        if not c or "\n" in c:
+            return web.json_response({"ok": False, "why": "c=명령"}, status=400, dumps=dumps)
+        if seq is not None and seq.state in ("run", "homing", "moving") and c.upper() != "STOP":
+            return web.json_response({"ok": False, "why": "순서 프로그램이 도는 중"}, status=409, dumps=dumps)
+        t = float(request.query.get("t", "60"))
+        try:
+            r = await asyncio.get_running_loop().run_in_executor(None, pico.request, c, t)
+        except Exception as e:
+            return web.json_response({"ok": False, "why": f"답 없음 ({type(e).__name__})"}, status=504, dumps=dumps)
+        return web.json_response({"ok": True, "reply": r}, dumps=dumps)
+
     app = web.Application()
+    app.router.add_get("/seq", seq_get)
+    app.router.add_post("/seq/press/{kind:short|long}", seq_press)
+    app.router.add_post("/seq/mode/{mode:cont|single}", seq_mode)
+    app.router.add_post("/seq/dry/{onoff:on|off}", seq_dry)
+    app.router.add_post("/pico", pico_cmd)
     app.router.add_post("/cam2/on", cam2_on)
     app.router.add_post("/cam2/off", cam2_off)
     app.router.add_get("/cam2", cam2_get)
