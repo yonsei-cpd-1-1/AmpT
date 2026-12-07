@@ -11,6 +11,7 @@
     flash ampt3   3차 본 펌웨어 (firmware/ampt3, v3.9c — HOME · RAIL · ZSET · SERVO · ALIGN · BREAK, docs/protocol3.md)
     build <종류>  컴파일만 (Pico 없이 확인)
     term          시리얼 창 — 명령 치고 Enter, 끝내기 Ctrl+]
+    admin         관리자 웹 (docs/admin)을 이 컴퓨터에서 띄우고 크롬으로 연다 — 인터넷 없이, 끝내기 Ctrl+C
     board [이름]  보드 종류 보기 · 바꾸기: pico2 (기본) · pico2w · pico · picow
 
 처음 한 번은 BOOTSEL 버튼을 누른 채 USB를 꽂는다. 그 뒤로는 그냥 flash.
@@ -209,6 +210,52 @@ def term():
     subprocess.run([sys.executable, "-m", "serial.tools.miniterm", "--eol", "LF", "--echo", ports[0], "115200"])
 
 
+def admin():
+    """관리자 웹을 localhost에 띄운다 (Web Serial은 https나 localhost에서만 된다). 표준 라이브러리만 쓴다."""
+    import functools
+    import http.server
+    import webbrowser
+
+    site = ROOT / "docs" / "admin"
+    if not (site / "index.html").is_file():
+        fail(f"{site}에 index.html이 없음")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def end_headers(self):  # 고친 파일이 바로 보이게
+            self.send_header("Cache-Control", "no-store")
+            super().end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    httpd = None
+    for port in range(8377, 8387):
+        try:
+            httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Handler, directory=str(site)))
+            break
+        except OSError:
+            continue
+    if httpd is None:
+        fail("8377~8386 포트가 모두 쓰이는 중")
+    url = f"http://localhost:{httpd.server_address[1]}/"
+    print(f"관리자 웹: {url}  (크롬 · 엣지에서 열기, 끝내기 Ctrl+C)")
+    print("  시리얼 창(term)이 열려 있으면 닫는다 — 포트는 한 프로그램만 쓴다", flush=True)
+    opened = False
+    try:  # 기본 브라우저가 사파리 · 파이어폭스면 Web Serial이 안 되므로 크롬을 먼저 찾는다
+        if sys.platform == "darwin":
+            opened = subprocess.run(["open", "-a", "Google Chrome", url], capture_output=True).returncode == 0
+        elif WINDOWS:
+            opened = subprocess.run(["cmd", "/c", "start", "", "chrome", url], capture_output=True).returncode == 0
+    except OSError:
+        pass
+    if not opened:
+        webbrowser.open(url)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n끝")
+
+
 def setup():
     url = f"--additional-urls={BOARD_URL}"
     steps = (
@@ -266,6 +313,8 @@ def main():
         compile_only(sys.argv[2] if len(sys.argv) > 2 else "")
     elif cmd == "term":
         term()
+    elif cmd == "admin":
+        admin()
     elif cmd == "setup":
         setup()
     elif cmd == "doctor":

@@ -12,6 +12,7 @@ OPC 유리 앰플을 한 개씩 자동으로 굽혀 따고, 파편은 그 자리
 | `vision/` | OPC 점·규격 인식 — **3차 `vision/v3/`** (k6 카메라: 빈 · 새 · 열림 · 크기 · 점 앞뒤 · ALIGN 각도, 정렬 순서, Pi 촬영) · 2차 `vision/*.py` | Python + OpenCV |
 | `main/` | Pi에서 도는 전체 순서 프로그램 | Python |
 | `tools/` | Pico 굽기 · 시리얼 창 · 촬영 스크립트 | Python · 셸 |
+| `docs/admin/` | **관리자 웹** — 크롬 · 엣지에서 열어 3차 기계를 USB로 조작 · 시험 · 설정 (설치 없음, 아래 「관리자 웹」) | HTML · JS (빌드 없음) |
 | `docs/` | 3차 명령표(`protocol3.md`), 2차 핀 배치표(`pins.md`) · 명령표(`protocol.md`), 시험 기록(`testlog.md`), **사용 가이드(`AmpT_사용가이드.pdf`, 2차)** | — |
 
 ## 처음 세팅
@@ -74,6 +75,24 @@ tools/pico.sh term           # 시리얼 창 — HOME, STATUS 등을 직접 쳐 
 - 3차 숫자(핀 · 스텝/mm · 속도 · 크기별 값)는 `firmware/ampt3/config.h` — 기계에서 `SET` · `SAVE`로 바꾼 값은 그 Pico 플래시에만 있으니 굳으면 이 파일에 옮긴다.
 - 2차 숫자(스텝/mm, 정지값 43 N, 핀 등)는 `firmware/ampt/config.h`, 비전 조정값은 `vision/config.py`에 모았다. `TODO`는 실측 · 확인 전 값. `firmware/bench/bench.ino`는 같은 핀을 따로 적고, 앰플 치수는 `vision/specs.py`, 카메라 각도는 `main/cycle.py`에 있다.
 - 시험 사진(`vision/samples/`)은 저장소에 들어 있다. 로그(`logs/`)와 판별 그림(`vision/samples/debug/`)은 올리지 않는다.
+
+## 관리자 웹 (3차 기계 조작 · 시험 · 설정값)
+
+터미널에 명령을 치는 대신 화면으로 하는 도구다. 노트북의 **크롬 · 엣지**에서 열고, Pico의 USB를 그 노트북에 꽂는다 (Web Serial — 사파리 · 파이어폭스 · 폰은 안 된다). 설치할 것은 없다.
+
+```bash
+tools/pico.sh admin          # 맥 (윈도우: .\tools\pico admin) — 이 컴퓨터에서 띄우고 크롬으로 연다. 끝내기 Ctrl+C
+```
+
+- 화면: **시작**(전원 · 연결 순서, 끊겼을 때) · **조작**(그림에서 부품을 골라 움직이기, 힘 · 홀 그래프) · **설정값**(쉬운 이름 표, 저장 전 비교 · 자동 백업) · **시험**(남은 시험을 단계로 안내) · **연속 동작**(한 칸 보내고 깨기 되풀이) · **펌웨어**(굽는 순서) · **기록**(주고받은 줄 내려받기, 시험 결과 복사).
+- **정지는 Space · Esc 또는 오른쪽 아래 빨간 버튼.** 그래도 안 멈추면 12 V 플러그를 뽑는다.
+- 전원 순서는 12 V → USB. 포트는 한 프로그램만 쓸 수 있으니 `pico term` 창과 다른 탭의 관리자 웹은 닫는다.
+- 기계 없이 눌러 보기: 시작 화면의 [기계 없이 연습 모드로] (가짜 기계 — 아무것도 움직이지 않는다).
+- 웹은 `SET`으로 값을 넣고 [저장]에서 `SAVE`한다. 굳은 값을 `firmware/ampt3/config.h` 기본값으로 옮기는 일은 여전히 손으로 한다.
+- 고칠 때: 프레임워크 · 빌드 없이 `docs/admin/js/`의 ES 모듈이다. 줄 규약은 `js/parse.js` · `js/pico.js`, 시험 절차는 `js/procedures/*.js` (데이터), 가짜 기계는 `js/fake.js`.
+  - `config.h`의 설정값을 바꿨으면 `python3 tools/config_json.py` (→ `js/config.gen.js`), 새 이름이면 `js/config-names.js`에 쉬운 이름도.
+  - 펌웨어를 바꿨으면 `tools/pico.sh build ampt3` → `python3 tools/admin_fw.py` (→ `docs/admin/fw/`, 펌웨어 화면이 내려 주는 파일).
+  - 확인: `node --test --test-force-exit docs/admin/test/*.test.mjs`, 화면은 `node docs/admin/test/shots.mjs <그림 폴더> [docs/admin/test/scenario-*.mjs]` (헤드리스 크롬, 연습 모드).
 
 ## 규칙
 

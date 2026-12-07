@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>AmpT 기계 관리</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/admin.css">
+</head>
+<body>
+<nav>
+  <div class="logo"><img src="logo.svg" alt="AmpT"><span>기계 관리</span></div>
+  <div id="menu">
+    <a href="#/start" data-r="start">시작</a>
+    <a href="#/operate" data-r="operate">조작</a>
+    <a href="#/settings" data-r="settings">설정값<small class="todo" id="nav-unsaved"></small></a>
+    <a href="#/tests" data-r="tests">시험<small id="nav-tests"></small></a>
+    <a href="#/run" data-r="run">연속 동작</a>
+    <a href="#/firmware" data-r="firmware">펌웨어</a>
+    <a href="#/log" data-r="log">기록</a>
+  </div>
+  <div class="port" id="port"><b><i></i><span id="port-t">연결 안 됨</span></b><span id="port-s">시작 화면에서 연결합니다</span></div>
+</nav>
+
+<header id="hdr" class="off">
+  <div class="st">기계 상태<b id="h-st">—</b></div>
+  <div class="st">원점<div class="homed" id="h-homed"><i>푸셔</i><i>높이</i><i>클램프</i><i>레일</i></div></div>
+  <div class="st">푸셔 힘<b class="num" id="h-f">—</b></div>
+  <div class="st">앞문<b id="h-door">—</b></div>
+  <div class="st">홀 센서<b class="num" id="h-hall">—</b></div>
+  <div class="modes" id="h-modes"></div>
+</header>
+
+<main>
+  <section class="screen" id="s-start" hidden></section>
+  <section class="screen" id="s-operate" hidden></section>
+  <section class="screen" id="s-settings" hidden></section>
+  <section class="screen" id="s-tests" hidden></section>
+  <section class="screen" id="s-log" hidden></section>
+  <section class="screen" id="s-run" hidden></section>
+  <section class="screen" id="s-firmware" hidden></section>
+  <section class="screen" id="s-soon" hidden></section>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="stopbox">
+    <div id="stopped" hidden><b id="stopped-t">정지 상태</b><p id="stopped-p"></p><button class="btn pri" id="resume">다시 시작</button></div>
+    <button id="stop" disabled>정 지<kbd>Space</kbd></button>
+  </div>
+</main>
+
+<noscript>이 화면은 자바스크립트가 필요합니다.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
