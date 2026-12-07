@@ -2,7 +2,7 @@
 // 메뉴와 제목의 빨간 점은 라이브 서버에 닿을 때만 켜진다 (탭을 열기 전에도 15초마다 본다).
 // 라이브 화면은 따로 도는 서버라 여기서는 끼워 보이기만 한다. Pico 연결과는 상관없이 열린다.
 //   주소는 이 브라우저에만 기억한다 (localStorage 'ampt.live'). 저장소 · 문서에 적지 않는다.
-//   #/demo?live=<주소> 로 열면 그 주소를 기억하고 주소 줄에서는 지운다 (발표 덱 링크용).
+//   …/admin/?live=<주소> (또는 #/demo?live=<주소>)로 열면 그 주소를 기억하고 주소 줄에서는 지운다 (발표 덱 링크용).
 
 import { h, setText, setClass, confirmBox } from '../ui.js';
 import { pico } from '../state.js';

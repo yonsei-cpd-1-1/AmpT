@@ -100,6 +100,16 @@ export default async function scenario(page) {
     await page.shot('65_LIVE_정지');
     await page.click('다시 시작');
 
+    // 6-2) # 이 없는 링크: …/admin/?live=<주소> → LIVE 탭으로 가고 주소 줄에서 지운다
+    await page.js(`localStorage.removeItem('ampt.live');`);
+    await page.open(`?live=${encodeURIComponent(LIVE)}`);
+    await page.until(`${src} === ${JSON.stringify(LIVE)}`, 9000);
+    page.check(await page.js(`return location.search + location.hash;`) === '#/demo', '?live= 로 열어도 LIVE 탭이 뜨고 주소 줄에서 지운다');
+    await page.js(`localStorage.removeItem('ampt.live');`);
+    await page.open(`?live=${LIVE}&sim=1`);                                  // 주소를 풀어 쓴 모양 + 다른 인자
+    await page.until(`${src} === ${JSON.stringify(LIVE)}`, 9000);
+    page.check(await page.js(`return location.search + location.hash;`) === '?sim=1#/demo', '다른 인자는 남긴다');
+
     // 7) 진짜 라이브 화면 (있을 때만)
     if (process.env.AMPT_LIVE) {
       await page.js(`location.hash = '#/demo?live=' + encodeURIComponent(${JSON.stringify(process.env.AMPT_LIVE)});`);

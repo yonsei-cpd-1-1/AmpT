@@ -142,6 +142,12 @@ on('connected', () => { if ((location.hash || '#/start') === '#/start' && !pico.
 
 // ───────────── 시작 ─────────────
 const q = new URLSearchParams(location.search);
+if (q.has('live')) {             // …/admin/?live=<주소> — # 이 없는 모양 (발표 덱 · 문서의 링크가 # 뒤를 잘라먹어도 되게). LIVE 탭으로 넘긴다
+  const v = q.get('live');
+  q.delete('live');
+  const rest = q.toString();
+  history.replaceState(null, '', `${location.pathname}${rest ? `?${rest}` : ''}#/demo?live=${encodeURIComponent(v)}`);
+}
 screens.demo.api = mountDemo(screens.demo.el);       // LIVE 탭은 미리 만들어 둔다 — 메뉴의 빨간 점이 라이브 서버가 살아 있는지 알려 준다
 paint();
 route();
