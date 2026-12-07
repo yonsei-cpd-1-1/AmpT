@@ -1,10 +1,10 @@
 {
   "fw": "ampt3",
-  "version": "0.2",
+  "version": "0.2.2",
   "board": "pico2",
-  "built": "2026-12-08 05:50",
-  "commit": "88cf2a6",
+  "built": "2026-12-08 08:17",
+  "commit": "47f1dec",
   "dirty": false,
-  "size": 247296,
-  "sha256": "56d17942a3437f2301f53527248c942deb081e1fa3d180d8c76ad06ccc5b1962"
+  "size": 247808,
+  "sha256": "9d340afb9dad8bc90539eba6f2beda4a098b5e1311bb9d5299b09712fb8337d5"
 }
