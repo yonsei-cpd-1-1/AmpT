@@ -50,6 +50,8 @@ export const NAMES = {
   cl_slow_mm: ['닫힘 끝에서 느려지는 거리', 'mm'],
   rail_v: ['레일 속도', 'mm/s'],
   rail_a: ['레일 가속', 'mm/s²'],
+  rail_slow_mm: ['멈추기 전 느린 구간', 'mm'],
+  rail_slow_v: ['느린 구간 속도', 'mm/s'],
   rail_home_v: ['원점 찾는 속도', 'mm/s'],
   rail_home_slow: ['원점에 다가가는 속도', 'mm/s'],
   hall_on: ['자석으로 보는 크기', '', '홀 값이 기준에서 이만큼 벗어나면 자석'],

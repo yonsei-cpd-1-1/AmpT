@@ -9,6 +9,7 @@ import pytest
 from live import config as L
 from live.pico import PicoLink
 from live.seq import Sequencer
+from vision.v3 import config as VC
 
 from .fake_machine import K6, FakeAmpt, World
 
@@ -112,7 +113,7 @@ def test_continuous_four_uneven_cradles(rig):
     r.go("long")
     assert sorted(m for m, _, _ in r.w.breaks) == [0, 2, 4, 6], r.seq.log[-20:]
     assert all(abs(e) <= 0.3 for _, e, _ in r.w.breaks), r.w.breaks
-    assert all(abs(a) <= 14 for _, _, a in r.w.breaks), r.w.breaks       # 점이 푸셔 쪽 (판정 ±10 + 사진 잡음)
+    assert all(abs(a) <= VC.ALIGN_OK_DEG + 4 for _, _, a in r.w.breaks), r.w.breaks       # 점이 푸셔 쪽 (판정 ±30 + 사진 잡음)
     assert r.w.clutch_miss == 0                                            # 정렬 자리에 세운 뒤에만 돌렸다
     assert not r.w.crashes
     assert r.seq.n_ok == 4 and "4개" in r.seq.text
@@ -333,7 +334,7 @@ def test_slipping_puck_is_aligned_by_looking_again(rig, ratio, spread):
     r.home()
     r.go("long", timeout=40)
     assert sorted(m for m, _, _ in r.w.breaks) == [0, 2, 4, 6], r.seq.log[-30:]
-    assert all(abs(a) <= 14 for _, _, a in r.w.breaks), (r.w.breaks, r.seq.slip.ratio)
+    assert all(abs(a) <= VC.ALIGN_OK_DEG + 4 for _, _, a in r.w.breaks), (r.w.breaks, r.seq.slip.ratio)
     assert all(abs(e) <= 0.3 for _, e, _ in r.w.breaks)
     assert abs(r.seq.slip.ratio - ratio) <= max(0.15, spread + 0.05), r.seq.slip.ratio
     assert r.w.aligns <= 4 * 4, r.w.aligns                     # 앰플마다 평균 네 번 안쪽
@@ -409,7 +410,7 @@ def test_dry_loop_runs_laps_until_toggled_to_single(rig):
     assert not r.w.breaks and all(a["state"] == "new" for a in r.w.c.values())   # 하나도 안 깸
     assert not any(c.startswith("BREAK") and not c.endswith("DRY") for c in r.fake.history)
     assert all(abs(e) <= 0.3 for _, e, _ in r.w.dries), r.w.dries
-    assert all(abs(a) <= 14 for _, _, a in r.w.dries), r.w.dries          # 매번 점이 푸셔 쪽
+    assert all(abs(a) <= VC.ALIGN_OK_DEG + 4 for _, _, a in r.w.dries), r.w.dries          # 매번 점이 푸셔 쪽
     assert r.seq.n_dry == len(r.w.dries) and "시험 순환 끝" in r.seq.text
     assert not r.w.crashes and r.w.clutch_miss == 0
 
@@ -428,7 +429,7 @@ def test_dry_scrambles_dot_from_second_lap(rig):
     r.until("ready", 20)
     lap2 = [c for c in r.fake.history if c.startswith("ALIGN")][a1:]
     assert len(lap2) >= 8, lap2                                # 흩뜨리기 + 다시 맞추기, 앰플마다
-    assert all(abs(a) <= 14 for _, _, a in r.w.dries), r.w.dries
+    assert all(abs(a) <= VC.ALIGN_OK_DEG + 4 for _, _, a in r.w.dries), r.w.dries
 
 
 def test_dry_stop_and_resume_keeps_looping(rig):
@@ -490,3 +491,63 @@ def test_dry_toggle_by_tool_endpoint(rig):
     on, snap, off = asyncio.run(go())
     assert on["dry"] is True and "시험 순환" in on["text"] and snap["dry"] is True
     assert off["dry"] is False and "시험 순환" not in off["text"]
+
+
+# ---------- 퍽이 클러치 자석에 덜 붙음 (12/8 박도울) ----------
+
+def test_loose_puck_is_seated_by_moving_rail_back_and_forth(rig):
+    """카메라는 기준점에 왔다는데 요람이 클러치 자석에 덜 붙어 퍽이 안 돎 → 레일을 뒤로 갔다 앞으로 와서 붙이고 다시 돌린다."""
+    cr = {0: dict(off=3.1, size="1ml", ang=60, loose=1), 2: dict(off=-4.4, size="1ml", ang=-50, loose=2),
+          4: dict(off=6.0, size="1ml", ang=-70), 6: dict(off=-1.2, size="1ml", ang=45, loose=3)}
+    r = rig(cr, rot=dict(ratio=0.5, spread=0.1, dead=2.0))
+    r.home()
+    r.go("long", timeout=40)
+    assert sorted(m for m, _, _ in r.w.breaks) == [0, 2, 4, 6], r.seq.log[-30:]
+    assert all(abs(a) <= VC.ALIGN_OK_DEG + 4 for _, _, a in r.w.breaks), r.w.breaks
+    assert all(abs(e) <= 0.3 for _, e, _ in r.w.breaks), r.w.breaks
+    assert r.w.seats == 1 + 2 + 3 and r.w.loose_aligns >= 3, (r.w.seats, r.w.loose_aligns)
+    assert r.seq.slip.ratio >= 0.35, r.seq.slip.ratio              # 안 돈 것으로 비율을 깎지 않았다
+    assert any("퍽 붙이기" in t for t in r.seq.log) or r.w.seats > 0
+    assert not r.w.crashes and r.seq.n_skip == 0
+
+
+def test_puck_that_seats_only_from_the_front_is_seated_by_moving_rail_forward(rig):
+    """12/8 기계: 뒤로 갔다 와서는 안 붙는 퍽 — 앞으로도 갔다 와 본다 (박도울 "앞으로도 보내봐야지")."""
+    cr = {0: dict(off=3.1, size="1ml", ang=60, loose=1, seat_from=-1), 2: dict(off=-4.4, size="2ml", ang=-50),
+          4: dict(off=6.0, size="1ml", ang=-70), 6: dict(off=-1.2, size="1ml", ang=45, loose=2, seat_from=-1)}
+    r = rig(cr, rot=dict(ratio=0.5, spread=0.1, dead=2.0))
+    r.home()
+    r.go("long", timeout=60)
+    assert sorted(m for m, _, _ in r.w.breaks) == [0, 2, 4, 6], r.seq.log[-30:]
+    assert all(abs(a) <= VC.ALIGN_OK_DEG + 4 for _, _, a in r.w.breaks), r.w.breaks
+    assert r.w.seats == 1 + 2 and r.seq.n_skip == 0, (r.w.seats, r.seq.n_skip)
+    assert not r.w.crashes
+
+
+def test_puck_that_never_seats_is_skipped_not_broken(rig):
+    """붙이기를 다 해도 안 돌면 점이 앞으로 안 온 채 깨지 않는다 — 그 앰플만 남기고 나머지는 깸 (SEQ_ALIGN_FAIL = skip)."""
+    cr = {0: dict(off=3.1, size="1ml", ang=60), 2: dict(off=-4.4, size="1ml", ang=-50, loose=99, reloose=99),
+          4: dict(off=6.0, size="1ml", ang=-70), 6: dict(off=-1.2, size="1ml", ang=45)}
+    r = rig(cr, rot=dict(ratio=0.5, spread=0.0))
+    r.home()
+    r.go("long", timeout=60)
+    assert sorted(m for m, _, _ in r.w.breaks) == [0, 4, 6], r.seq.log[-30:]
+    assert r.w.c[2]["state"] == "new" and r.seq.slot[2]["st"] == "noalign"
+    assert r.seq.n_skip == 1 and "정렬 못 해 넘김 1" in r.seq.text, r.seq.text
+    assert not r.w.crashes
+
+
+def test_puck_that_never_seats_pauses_when_asked(rig):
+    """SEQ_ALIGN_FAIL = pause: 멈추고 기다림 → 손으로 돌린 (여기선 붙인) 뒤 길게 누르면 다시 정렬부터."""
+    cr = {0: dict(off=3.1, size="1ml", ang=60, loose=99, reloose=99), 2: dict(off=-4.4, size="1ml", ang=-50)}
+    r = rig(cr, SEQ_ALIGN_FAIL="pause", rot=dict(ratio=0.5, spread=0.0))
+    r.home()
+    r.press("long")
+    r.until("pause", 40)
+    assert "점을 앞으로 못 돌림" in r.seq.text and not r.w.breaks
+    r.w.c[0]["loose"] = r.w.c[0]["reloose"] = 0                   # 손으로 붙임
+    r.press("long")
+    r.until("ready", 40)
+    assert sorted(m for m, _, _ in r.w.breaks) == [0, 2], r.seq.log[-30:]
+    assert all(abs(a) <= VC.ALIGN_OK_DEG + 4 for _, _, a in r.w.breaks), r.w.breaks
+

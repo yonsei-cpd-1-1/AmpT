@@ -1867,6 +1867,47 @@ static void t_beltlap() {
   noErrors("부딪힘 없음");
 }
 
+// 12/8 박도울 "자석쯤 올 때 감속": RAIL 끝의 rail_slow_mm는 rail_slow_v 아래로, 그 앞에서 미리 줄여 둠
+static void t_railslow() {
+  printf("17. RAIL 끝 느린 구간 (k6 자석에 붙을 때 앰플이 빠짐)\n");
+  homed();
+  W.needZ = 34.5;
+  send("SET rail_v 40");
+  send("SET rail_a 80");
+  send("SET rail_slow_mm 15");
+  send("SET rail_slow_v 10");
+  auto go = [](const char* cmd, double dist, double& vSlow, double& vMax, double& sec) {
+    double p0 = W.mm(AX_RAIL);
+    size_t from = W.out.size();
+    uint32_t t0 = W.ms;
+    vSlow = vMax = 0;
+    raw(cmd);
+    for (int i = 0; i < 30000 && lastWith("OK RAIL", from).empty(); i++) {
+      run(1);
+      double v = M->ax[AX_RAIL].hz / SPU_RAIL, rem = p0 + dist - W.mm(AX_RAIL);
+      vMax = std::max(vMax, v);
+      if (rem <= 15.0) vSlow = std::max(vSlow, v);
+    }
+    sec = (W.ms - t0) / 1000.0;
+    return lastWith("OK RAIL", from);
+  };
+  double vs, vm, sec, p0 = W.mm(AX_RAIL);
+  std::string r = go("RAIL 2", 2 * CELL, vs, vm, sec);
+  check(starts(r, "OK RAIL CELL=2") && near(W.mm(AX_RAIL) - p0, 2 * CELL, 0.1), "두 칸 끝까지 감", r);
+  check(vs <= 10.3 && vm > 35.0, "마지막 15 mm는 10 mm/s 아래, 그 앞은 40 근처", "끝 " + num(vs) + " · 최고 " + num(vm));
+  printf("     두 칸 %.2f s (끝 15 mm 느리게)\n", sec);
+  check(sec < 6.0, "두 칸이 6초 안 (전부 15 mm/s면 7.7초)", num(sec));
+  r = go("RAIL 0 0 3", 3.0, vs, vm, sec);
+  check(starts(r, "OK RAIL") && vm <= 10.3, "짧은 보정 이동은 전부 느린 속도", "최고 " + num(vm));
+  send("SET rail_slow_mm 0");
+  r = go("RAIL 2", 2 * CELL - 3.0, vs, vm, sec);
+  check(starts(r, "OK RAIL CELL=4") && vs > 15.0, "0 = 끔 (끝에서도 빠름)", "끝 " + num(vs));
+  send("SET rail_v 145");
+  send("SET rail_a 1000");
+  send("SET rail_slow_v 10");
+  noErrors("부딪힘 없음");
+}
+
 int main(int argc, char** argv) {
   verbose = argc > 1 && !strcmp(argv[1], "-v");
   t_boot();
@@ -1888,6 +1929,7 @@ int main(int argc, char** argv) {
   t_dry();
   t_hallnoise();
   t_beltlap();
+  t_railslow();
   printf(failures ? "\n%d / %d 실패\n" : "\n모두 통과 (%d / %d)\n", failures ? failures : checks, checks);
   return failures ? 1 : 0;
 }

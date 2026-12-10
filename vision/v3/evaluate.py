@@ -56,6 +56,8 @@ def main():
     ap.add_argument("--scale", type=float, default=1.0, help="사진을 이 비율로 줄여서 (0.5 = Pi 2304 × 1296)")
     ap.add_argument("--debug", type=Path, help="그린 사진을 저장할 폴더")
     args = ap.parse_args()
+    if args.folder.resolve() == (ROOT / "vision" / "shots3").resolve():
+        C.BASE_MM = C.BASE_MM_DESK   # 12/6 책상 사진은 그 기준선으로 (config.BASE_MM은 기계 k6 값)
     truth = load_truth(args.truth)
     if args.debug:
         args.debug.mkdir(parents=True, exist_ok=True)

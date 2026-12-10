@@ -91,6 +91,8 @@ struct Axis {
   volatile int8_t sgn;
   uint32_t phase;         // 스텝 발생기만
   float hz, cruiseHz, accHz;
+  int32_t slowSteps;      // 끝의 이만큼은 slowHz 아래로 (0 = 없음). 그 앞에서 미리 줄여 둔다
+  float slowHz;
   bool moving;
 };
 
@@ -441,6 +443,7 @@ struct Machine {
     a.cruiseHz = fminf(fmaxf(vU * AXI[i].spu, 20.0f), AXI[i].maxHz);
     a.accHz = cfg[AXI[i].kA] * AXI[i].spu;
     a.tgt = a.pos + steps;
+    a.slowSteps = 0;
     a.moving = true;  // 첫 펄스는 다음 속도 계획(≥ 1 ms 뒤)부터 — DIR · EN이 먼저 자리 잡는다
   }
   void moveRel(int i, float dU, float vU) { moveSteps(i, lroundf(dU * AXI[i].spu), vU); }
@@ -495,6 +498,10 @@ struct Machine {
       float v = a.hz;
       if (v < a.cruiseHz) v = fminf(v + a.accHz * dt, a.cruiseHz);
       else v = fmaxf(v - a.accHz * dt, a.cruiseHz);
+      if (a.slowSteps > 0) {                         // 끝 구간 느리게: 구간 앞에서 slowHz까지 줄여 둠
+        float over = (float)(rem - a.slowSteps);
+        v = fminf(v, over <= 0 ? a.slowHz : sqrtf(a.slowHz * a.slowHz + 2.0f * a.accHz * over));
+      }
       v = fminf(v, sqrtf(2.0f * a.accHz * rem));     // 남은 거리에서 멈출 수 있게
       v = fmaxf(v, fminf(VMIN_HZ, a.cruiseHz));
       a.hz = v;
@@ -989,7 +996,7 @@ struct Machine {
     switch (jRail.st) {
       case RJ_OPEN:
         if (ax[AX_CL].moving) return;
-        moveToPos(AX_RAIL, railTarget(), cfg[K_rail_v]);
+        railMove();
         jRail.st = RJ_MOVE;
         return;
       case RJ_MOVE:
@@ -1659,6 +1666,15 @@ struct Machine {
     double off = n ? (double)cfg[KCR[n]] * SPU_RAIL : 0.0;
     return (int32_t)llround((double)railCell * RAIL_STEPS_PER_CELL - off) + zero[AX_RAIL];
   }
+  // RAIL 이동: 끝의 rail_slow_mm는 rail_slow_v로 — 요람이 두 칸마다라 멈출 때 다음 요람이 k6 자석에 붙는다 (12/8 박도울: 거기서 앰플이 빠짐)
+  void railMove() {
+    moveToPos(AX_RAIL, railTarget(), cfg[K_rail_v]);
+    Axis& a = ax[AX_RAIL];
+    if (cfg[K_rail_slow_mm] > 0 && cfg[K_rail_slow_v] < cfg[K_rail_v]) {
+      a.slowSteps = lroundf(cfg[K_rail_slow_mm] * SPU_RAIL);
+      a.slowHz = cfg[K_rail_slow_v] * SPU_RAIL;
+    }
+  }
   void cmdRail(int port, int32_t id, int argc, char** v) {
     float k;
     // RAIL 0 = 지금 칸 번호의 자리로 (STOP · 문 열림으로 끊긴 이동을 마저 감)
@@ -1691,7 +1707,7 @@ struct Machine {
     if (clStep) owner[AX_CL] = &jRail;
     if (atPass) {  // 이미 지나가는 자리 → 바로 레일
       start(jRail, port, id, RJ_MOVE);
-      moveToPos(AX_RAIL, railTarget(), cfg[K_rail_v]);
+      railMove();
     } else {  // 지나가는 자리로 벌림 → railTick이 레일 → 다시 닫음
       start(jRail, port, id, RJ_OPEN);
       moveTo(AX_CL, cfg[K_cl_open], cfg[K_cl_v]);

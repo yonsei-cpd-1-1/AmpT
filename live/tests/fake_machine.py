@@ -27,7 +27,10 @@ def wrap(x: float) -> float:
 
 class World:
     def __init__(self, cradles: dict[int, dict], seed: int = 1, k6_k0: float = 2 * CELL, cam: dict | None = None):
-        """cradles: 칸 → {"off": mm, "size": "1ml"|None, "state": "new"|"opened", "ang": 점 각도 °}.
+        """cradles: 칸 → {"off": mm, "size": "1ml"|None, "state": "new"|"opened", "ang": 점 각도 °,
+        "loose": 처음 정렬 자리에 왔을 때 퍽이 클러치에 덜 붙어 안 도는 정도 (레일을 한쪽으로 갔다 돌아올 때마다 1씩 줄고
+        0이면 돎), "reloose": 멀리서 정렬 자리에 다시 올 때마다 그 값으로, "seat_from": -1이면 앞으로 갔다 뒤로 돌아올
+        때만 붙음 · +1이면 뒤로 갔다 앞으로 올 때만 (12/8 기계)}.
         k6_k0 = 실제 정렬 자리 → 파단 자리 거리. cam = {"ref": 사진 속 기준점 mm, "dir": ±1} — 주면 판정이 cx_mm을 내고
         shift_mm은 엉뚱한 기준 (사진 가운데)으로 낸다 (Pico에 저장한 기준점을 쓰는지 보려고)."""
         self.c = {m: dict(off=0.0, size=None, state="new", ang=0.0, **{}) | v for m, v in cradles.items()}
@@ -41,6 +44,8 @@ class World:
         self.clutch_miss = 0
         self.rot = dict(ratio=1.0, spread=0.0, dead=0.0)   # 퍽이 모터보다 덜 돎 (12/8)
         self.aligns = 0
+        self.loose_aligns = 0                              # 퍽이 안 붙어 모터만 돈 ALIGN 수
+        self.seats = 0                                     # 레일 앞뒤로 퍽이 붙은 수
 
     def at(self, m: int, station: float) -> float:
         """m번 칸 앰플이 station에서 얼마나 지나가 있는지 (+ = 앞)."""
@@ -227,7 +232,9 @@ class FakeAmpt:
             if not self._sleep(2):
                 return "ERR STOP"
             w.aligns += 1
-            if abs(e) <= 1.0 and w.c[m]["size"]:
+            if abs(e) <= 1.0 and w.c[m]["size"] and w.c[m].get("loose", 0) > 0:
+                w.loose_aligns += 1                              # 퍽이 클러치 자석에 덜 붙음 — 모터만 돎
+            elif abs(e) <= 1.0 and w.c[m]["size"]:
                 cmd = float(v[1])
                 r = max(0.0, w.rot["ratio"] + w.rng.uniform(-w.rot["spread"], w.rot["spread"]))
                 got = max(0.0, abs(cmd) * r - w.rot["dead"])
@@ -260,6 +267,21 @@ class FakeAmpt:
                     if a["size"] and abs(w.at(m, w.k0)) < 17.0 and RANK[a["size"][:-2]] > RANK[self.z]:
                         w.crashes.append(f"칸 {m} {a['size']} — Z는 {self.z}")
             w.b = target
+            m6, e6 = w.nearest(K6)                               # 정렬 자리의 요람: 클러치 자석에 붙었나
+            if abs(e6) < 15.0:
+                a6 = w.c[m6]
+                d = target - b0
+                if abs(d) > 30.0:                                # 멀리서 새로 왔다
+                    a6["loose"], a6["_out"] = a6.get("reloose", a6.get("loose", 0)), 0
+                elif abs(d) > 2.5 and not a6.get("_out"):        # 헐거움보다 크게 한쪽으로 벗어남
+                    a6["_out"] = 1 if d > 0 else -1
+                elif a6.get("_out") and d * a6["_out"] < 0:      # 벗어났다 반대로 돌아옴 → 다가가는 쪽에서 자석에 붙음
+                    came = -a6["_out"]                           # +1 = 뒤에서 앞으로 다가옴 · -1 = 앞에서 뒤로
+                    a6["_out"] = 0
+                    need = a6.get("seat_from", 0)                # 0 = 어느 쪽이든 · +1 = 뒤에서 와야 · -1 = 앞에서 와야
+                    if a6.get("loose", 0) > 0 and need in (0, came):
+                        a6["loose"] -= 1
+                        w.seats += 1
             return f"OK RAIL CELL={self.cell} CRADLE={(3 + self.cell) % 8}" + (f" TRIM={self.trim:.2f}" if has_trim else "")
         if op == "BREAK":
             size = v[1]

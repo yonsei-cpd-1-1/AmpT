@@ -8,7 +8,7 @@
 #include <math.h>
 
 #define FW_NAME "ampt3"
-#define FW_VERSION "0.2.2"
+#define FW_VERSION "0.2.3"
 
 // ───────────── 핀 (③ E-6 · ③-B 5절) ─────────────
 #define PIN_UART_TX 0   // → Pi 10번 (RXD)
@@ -91,7 +91,7 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
   X(cl_5, 0.0f, -4, 7, 1, "닫힘 Δ 5 mL [CAD]") \
   X(cl_10, 1.5f, -4, 7, 1, "닫힘 Δ 10 mL [CAD +1.24 ~ +1.70의 가운데]") \
   X(cl_home, 6.7f, 3, 10, 1, "원점 스위치가 눌리는 Δ [CAD]") \
-  X(cl_open, 6.2f, 3, 50.0f, 1, "지나가는 자리 — RAIL · HOME 레일이 레일을 돌리기 전에 벌림 (cl_home보다 크면 스위치 너머로, 12/6 발표용). 빠른 모드는 깬 뒤 바로 여기") \
+  X(cl_open, 6.2f, 3, 50.0f, 1, "지나가는 자리 — 레일을 돌리기 전에 벌림 (cl_home보다 크면 스위치 너머로). 빠른 모드는 깬 뒤 바로 여기") \
   X(cl_rest, 6.2f, 3, 10, 1, "쉬는 자리 — HOME · BREAK 끝 · 평소 (스위치 안 눌림, 12/6). cl_open보다 크면 cl_open") \
   X(cl_min, -3.5f, -6, 0, 1, "가장 많이 닫는 한계") \
   X(cl_v, 10, 0.5f, 12.5f, 1, "클램프 mm/s (10 넘게는 탈조 시험 뒤)") \
@@ -101,6 +101,8 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
   /* 순환 레일 */ \
   X(rail_v, 145, 5, 300, 1, "레일 mm/s (물 시험 T13 전에는 올리지 않음)") \
   X(rail_a, 1000, 50, 5000, 1, "레일 가속 mm/s2") \
+  X(rail_slow_mm, 0, 0, 60, 1, "RAIL 끝 이 거리는 느리게 (k6 자석, 0 = 끔)") \
+  X(rail_slow_v, 10, 2, 100, 1, "그 구간 mm/s") \
   X(rail_home_v, 30, 5, 100, 1, "홀 원점 찾는 속도 mm/s") \
   X(rail_home_slow, 5, 1, 30, 1, "원점에 마지막으로 다가가는 속도 mm/s") \
   X(hall_on, 150, 20, 1500, 1, "홀: 기준에서 이만큼 벗어나면 자석 (ADC) [가정: 5 mm에서 약 400]") \
@@ -144,7 +146,7 @@ enum { AX_X, AX_Z, AX_CL, AX_RAIL, AX_ROT, NAX };
   /* 시험용 — 저장 안 됨, 껐다 켜면 0. 켜 둔 동안 모든 OK 줄에 표시 */ \
   X(door_ignore, 0, 0, 1, 0, "1 = 앞문 리드를 안 봄 (케이스 달기 전)") \
   X(lock_ignore, 0, 0, 1, 0, "1 = 축끼리 인터록을 안 봄 (덜 조립된 기계에서 축 하나씩)") \
-  X(jog_free, 0, 0, 1, 0, "1 = 원점 전 순환 · 정렬 JOG 한도를 풂 (한 번에 10바퀴, 속도는 rail_v · rot_v까지 — 책상 시험)") \
+  X(jog_free, 0, 0, 1, 0, "1 = 원점 전 순환 · 정렬 JOG 한도 풂 (책상 시험)") \
   X(fast, 0, 0, 1, 0, "1 = 연속 동작 빠른 모드 (protocol3 7절)")
 
 // 그 밖의 상수

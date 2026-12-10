@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import queue
 import random
 import threading
@@ -54,6 +55,10 @@ class Paused(Exception):
 
 class Fault(Exception):
     """Pico가 명령을 거절했거나 작업이 오류로 끝남."""
+
+
+class AlignPause(Paused):
+    """점을 앞으로 못 돌려 멈춤 (SEQ_ALIGN_FAIL = pause)."""
 
 
 class DryUnknown(Fault):
@@ -91,6 +96,7 @@ class Sequencer(threading.Thread):
         self.cur: dict | None = None     # 지금 하던 앰플 (멈췄다 이을 때)
         self.rail_pending: str | None = None   # 끊긴 레일 이동의 크기 (RAIL 0으로 마저 간다)
         self.n_ok = self.n_fail = self.n_seen = 0
+        self.n_skip = 0                  # 점을 앞으로 못 돌려 안 깨고 넘긴 수
         self.slip = self._load_slip()            # 퍽 ÷ 모터 회전 비율 (배운 값)
         self.log: list[str] = []
         self._evq: queue.Queue = queue.Queue()
@@ -130,7 +136,7 @@ class Sequencer(threading.Thread):
     def snapshot(self) -> dict:
         return {"state": self.state, "mode": self.mode, "text": self.text, "pos": round(self.pos, 2),
                 "cell": self.cell, "trim": round(self.trim, 2), "z": self.zsize, "fw2": self.fw2, "fast": self.fast,
-                "ok": self.n_ok, "fail": self.n_fail, "seen": self.n_seen,
+                "ok": self.n_ok, "fail": self.n_fail, "seen": self.n_seen, "skip": self.n_skip,
                 "dry": self.dry, "lap": self.lap, "n_dry": self.n_dry,
                 "cal": dict(self.cal), "rot_ratio": round(self.slip.ratio, 3), "rot_seen": list(self.slip.seen),
                 "slots": {n: dict(v) for n, v in self.slot.items()}, "log": self.log[-30:]}
@@ -142,7 +148,7 @@ class Sequencer(threading.Thread):
         if text is not None:
             self.text = text
         self.hub.state({"t": "seq", "ts": round(self.hub.ts(), 3), "state": self.state, "mode": self.mode,
-                        "text": self.text, "ok": self.n_ok, "fail": self.n_fail, "seen": self.n_seen,
+                        "text": self.text, "ok": self.n_ok, "fail": self.n_fail, "seen": self.n_seen, "skip": self.n_skip,
                         "dry": self.dry, "lap": self.lap, "n_dry": self.n_dry})
 
     def _note(self, s: str):
@@ -346,7 +352,7 @@ class Sequencer(threading.Thread):
             return self._say("error", f"원점 실패 ({self._short(e)}) — 버튼을 누르면 다시")
         self.cell, self.trim, self.zsize = 0, 0.0, "10"
         self.rail_pending = None
-        self.n_ok = self.n_fail = self.n_seen = 0
+        self.n_ok = self.n_fail = self.n_seen = self.n_skip = 0
         self._reset_slots()
         self._drain()
         self._ready()
@@ -416,6 +422,32 @@ class Sequencer(threading.Thread):
             raise Fault("카메라 사진이 오지 않음")
         return lk
 
+    def _look_new(self):
+        """정렬 중 다시 찍기 — 새 앰플로 판정될 때까지 두 번. 안 되면 None."""
+        for _ in range(2):
+            lk = self._look()
+            if lk.state == "new" and self._shift(lk) is not None:
+                return lk
+        return None
+
+    def _jiggle(self, k: int):
+        """퍽 붙이기: 레일을 j mm 비켰다가 제자리로 — 다시 다가가며 요람이 클러치 자석에 붙는다 (12/8 박도울).
+        홀수 번째는 뒤로 갔다 앞으로, 짝수 번째는 앞으로 갔다 뒤로 (12/8 박도울 "뒤로만 보내는데, 앞으로도 보내봐야지").
+        벨트가 헐거워 (2 mm 넘음) 조금 움직여서는 요람이 안 움직이므로 j는 그보다 크게, 한 쌍마다 더 크게 (뒤 5 · 8 · 11, 앞은 5까지)."""
+        here = self.pos
+        j = L.SEQ_JIGGLE_MM + L.SEQ_JIGGLE_STEP_MM * ((k - 1) // 2)
+        way = -1.0 if k % 2 else 1.0
+        if way > 0:                                           # 앞으로는 크게 안 간다 — 홀 자석을 한 번 더 지나 ERR HALL (12/8)
+            j = min(j, L.SEQ_JIGGLE_FWD_MAX_MM)
+        if self.fw2:                                          # 보정 한도 (±28) 안에서
+            j = min(j, self.trim + 27.0) if way < 0 else min(j, 27.0 - self.trim)
+        if j < 1.0:
+            self._note("퍽 붙이기 건너뜀 (레일 보정 한도)")
+            return
+        there = here + way * j
+        self._rail_to(there, self._pass_size(here, there))
+        self._rail_to(here, self._pass_size(there, here))
+
     # ---------- 4칸 돌림 ----------
     def _rotate4(self):
         self._stop_req = False
@@ -446,7 +478,7 @@ class Sequencer(threading.Thread):
         if not one or len(self.visited) >= len(self.slot):
             self._reset_marks()
             if not one:
-                self.n_ok = self.n_fail = self.n_seen = 0
+                self.n_ok = self.n_fail = self.n_seen = self.n_skip = 0
                 self.lap, self.n_dry = 0, 0
         self.lap_did = False
         self.one = one
@@ -495,6 +527,8 @@ class Sequencer(threading.Thread):
                 if one or self._finish:
                     break
             self._end(did)
+        except AlignPause as e:
+            self._pause(f"{e} — 퍽을 손으로 돌려 점을 앞으로")
         except Paused:
             self._pause("멈춤")
         except DryUnknown as e:                                  # 이어 가면 진짜로 깨니 여기서 끝낸다
@@ -521,13 +555,15 @@ class Sequencer(threading.Thread):
         if warn:
             self._ready(warn)
         elif self.dry:
-            self._ready(f"시험 순환 끝 · {self.lap + 1}바퀴 · {self.n_dry}번" if did else "돌릴 앰플이 없습니다")
+            self._ready(f"시험 순환 끝 · {self.lap + 1}바퀴 · {self.n_dry}번" + (f" · 정렬 못 해 넘김 {self.n_skip}" if self.n_skip else "")
+                        if did else "돌릴 앰플이 없습니다")
         elif self.one and not did:
             self._ready("깰 앰플이 없습니다")
         elif self.one:
             self._ready(f"{self.n_ok}개 열림")
         else:
-            self._ready(f"끝 · {self.n_ok}개 열림" + (f" · 실패 {self.n_fail}" if self.n_fail else ""))
+            self._ready(f"끝 · {self.n_ok}개 열림" + (f" · 실패 {self.n_fail}" if self.n_fail else "")
+                        + (f" · 정렬 못 해 넘김 {self.n_skip}" if self.n_skip else ""))
 
     def _pause(self, why: str):
         self._drain()
@@ -607,27 +643,42 @@ class Sequencer(threading.Thread):
         if L.SEQ_ALIGN:
             if self.dry and L.SEQ_DRY_SCRAMBLE_DEG and s.get("dry_n", 0) > 0:
                 lk = self._scramble(c, lk)
-            # 퍽이 모터보다 덜 돈다 (12/8) → 필요한 각도 ÷ 배운 비율만큼 돌리고, 다시 찍어 맞을 때까지
+            # 퍽이 모터보다 덜 돈다 (12/8) → 필요한 각도 ÷ 배운 비율만큼 돌리고, 다시 찍어 맞을 때까지.
+            # 돌렸는데 점이 그대로면 퍽이 클러치 자석에 덜 붙은 것 → 레일을 앞뒤로 움직여 붙인 뒤 다시 (12/8 박도울)
             self._status_text(c, "점 정렬")
             st = AlignState()
+            act = "turn"
             while True:
                 act, deg = next_turn(lk, st, self.slip)
-                if act != "turn":
-                    self._note(f"칸 {n} 정렬 {act} · 사진 {st.shots}장 · 회전 비율 {self.slip.ratio:.2f}"
-                               + (" — ALIGN_SIGN이 반대인 듯" if act == "sign" else ""))
+                if act == "jiggle":
+                    self._status_text(c, f"퍽 붙이기 {st.jiggles}번째")
+                    self._jiggle(st.jiggles)
+                elif act == "turn":
+                    try:
+                        self._cmd(f"ALIGN {deg:.1f}", 20)
+                    except Fault as ex:                          # 회전이 안 되면 (방향 빈칸 등)
+                        self._note(f"정렬 안 됨: {ex}")
+                        act = "giveup"
+                        break
+                    if st.fixes + st.searches >= 2:
+                        self._status_text(c, f"점 정렬 {st.fixes + st.searches + 1}번째")
+                else:
                     break
-                try:
-                    self._cmd(f"ALIGN {deg:.1f}", 20)
-                except Fault as ex:                              # 회전이 안 되면 (방향 빈칸 등) 정렬 없이 깬다
-                    self._note(f"정렬 건너뜀: {ex}")
-                    break
-                nxt = self._look()
-                if nxt.state != "new" or self._shift(nxt) is None:
+                nxt = self._look_new()
+                if nxt is None:                                  # 두 번 찍어도 판정 못 함 — 점이 어디 있는지 모른다
+                    act = "lost"
                     break
                 lk = nxt
-                if st.fixes + st.searches >= 2:
-                    self._status_text(c, f"점 정렬 {st.fixes + st.searches + 1}번째")
             self._save_slip()
+            self._note(f"칸 {n} 정렬 {act} · 사진 {st.shots}장 · 붙이기 {st.jiggles} · 회전 비율 {self.slip.ratio:.2f}"
+                       + (" — ALIGN_SIGN이 반대인 듯" if act == "sign" else ""))
+            if act in ("giveup", "sign", "lost", "nodot") and L.SEQ_ALIGN_FAIL != "break":   # 점을 못 찾아도 깨지 않음 (12/8 박도울)
+                if L.SEQ_ALIGN_FAIL == "pause":
+                    raise AlignPause(f"칸 {n} 점을 앞으로 못 돌림")
+                s["st"] = "noalign"
+                self.n_skip += 1
+                self._note(f"칸 {n}: 점을 앞으로 못 돌려 안 깨고 넘어감")
+                return False
         c["size"], c["e"] = SIZE[lk.size], float(self._shift(lk)) if self.fw2 else 0.0
         # 이 요람의 어긋남을 기억한다 (다음 바퀴에 바로 근처로 간다)
         base = CELL * (n + 3)
@@ -714,13 +765,33 @@ class Sequencer(threading.Thread):
 
 
 def camera_look(store):
-    """레일이 멈춘 뒤 노출을 시작한 첫 사진을 판정한다."""
+    """레일이 멈춘 뒤 노출을 시작한 첫 사진을 판정한다. SEQ_SAVE_DIR이 있으면 원본을 남긴다 (원인 볼 때)."""
     from vision.v3.look import analyze, upright
+
+    keep = os.path.expanduser(L.SEQ_SAVE_DIR) if getattr(L, "SEQ_SAVE_DIR", None) else None
+    n = [0]
+
+    def save(img, name):
+        try:
+            import cv2
+            os.makedirs(keep, exist_ok=True)
+            cv2.imwrite(os.path.join(keep, name), img)
+            old = sorted(os.listdir(keep))
+            for x in old[:max(0, len(old) - L.SEQ_SAVE_KEEP)]:
+                os.remove(os.path.join(keep, x))
+        except Exception:                   # 사진 남기기가 순서 프로그램을 멈추게 하지 않는다
+            pass
 
     def fn():
         f = store.wait_after(time.monotonic_ns() + int(L.SEQ_SETTLE_S * 1e9), timeout=3.0)
         if f is None:
             return None
-        return analyze(upright(f.img), already_upright=True)
+        lk = analyze(upright(f.img), already_upright=True)
+        if keep:
+            n[0] += 1
+            deg = "" if lk.dot_deg is None else f"{lk.dot_deg:+.0f}"
+            name = f"{time.strftime('%m%d_%H%M%S')}_{n[0]:04d}_{lk.size or lk.state}_{lk.dot}{deg}.jpg"
+            threading.Thread(target=save, args=(f.img, name), daemon=True).start()
+        return lk
 
     return fn

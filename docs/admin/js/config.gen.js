@@ -1,5 +1,5 @@
 // tools/config_json.py가 firmware/ampt3/config.h에서 만든 파일 — 손으로 고치지 않는다.
-export const FW = {"name": "ampt3", "version": "0.2.2"};
+export const FW = {"name": "ampt3", "version": "0.2.3"};
 export const RAIL = {"lap": 444.0, "cell": 55.5};  // 레일 한 바퀴 · 칸 mm (RAIL_LAP_MM)
 export const CONFIG = [
   {"name": "dir_x", "def": null, "lo": 0, "hi": 1, "keep": true, "group": "dir", "desc": "X 방향 뒤집기 (+ = 앰플 쪽)"},
@@ -41,7 +41,7 @@ export const CONFIG = [
   {"name": "cl_5", "def": 0, "lo": -4, "hi": 7, "keep": true, "group": "cl", "desc": "닫힘 Δ 5 mL [CAD]"},
   {"name": "cl_10", "def": 1.5, "lo": -4, "hi": 7, "keep": true, "group": "cl", "desc": "닫힘 Δ 10 mL [CAD +1.24 ~ +1.70의 가운데]"},
   {"name": "cl_home", "def": 6.7, "lo": 3, "hi": 10, "keep": true, "group": "cl", "desc": "원점 스위치가 눌리는 Δ [CAD]"},
-  {"name": "cl_open", "def": 6.2, "lo": 3, "hi": 50, "keep": true, "group": "cl", "desc": "지나가는 자리 — RAIL · HOME 레일이 레일을 돌리기 전에 벌림 (cl_home보다 크면 스위치 너머로, 12/6 발표용). 빠른 모드는 깬 뒤 바로 여기"},
+  {"name": "cl_open", "def": 6.2, "lo": 3, "hi": 50, "keep": true, "group": "cl", "desc": "지나가는 자리 — 레일을 돌리기 전에 벌림 (cl_home보다 크면 스위치 너머로). 빠른 모드는 깬 뒤 바로 여기"},
   {"name": "cl_rest", "def": 6.2, "lo": 3, "hi": 10, "keep": true, "group": "cl", "desc": "쉬는 자리 — HOME · BREAK 끝 · 평소 (스위치 안 눌림, 12/6). cl_open보다 크면 cl_open"},
   {"name": "cl_min", "def": -3.5, "lo": -6, "hi": 0, "keep": true, "group": "cl", "desc": "가장 많이 닫는 한계"},
   {"name": "cl_v", "def": 10, "lo": 0.5, "hi": 12.5, "keep": true, "group": "cl", "desc": "클램프 mm/s (10 넘게는 탈조 시험 뒤)"},
@@ -50,6 +50,8 @@ export const CONFIG = [
   {"name": "cl_slow_mm", "def": 1, "lo": 0, "hi": 5, "keep": true, "group": "cl", "desc": "닫힘 이만큼 전부터 느리게 mm"},
   {"name": "rail_v", "def": 145, "lo": 5, "hi": 300, "keep": true, "group": "rail", "desc": "레일 mm/s (물 시험 T13 전에는 올리지 않음)"},
   {"name": "rail_a", "def": 1000, "lo": 50, "hi": 5000, "keep": true, "group": "rail", "desc": "레일 가속 mm/s2"},
+  {"name": "rail_slow_mm", "def": 0, "lo": 0, "hi": 60, "keep": true, "group": "rail", "desc": "RAIL 끝 이 거리는 느리게 (k6 자석, 0 = 끔)"},
+  {"name": "rail_slow_v", "def": 10, "lo": 2, "hi": 100, "keep": true, "group": "rail", "desc": "그 구간 mm/s"},
   {"name": "rail_home_v", "def": 30, "lo": 5, "hi": 100, "keep": true, "group": "rail", "desc": "홀 원점 찾는 속도 mm/s"},
   {"name": "rail_home_slow", "def": 5, "lo": 1, "hi": 30, "keep": true, "group": "rail", "desc": "원점에 마지막으로 다가가는 속도 mm/s"},
   {"name": "hall_on", "def": 150, "lo": 20, "hi": 1500, "keep": true, "group": "rail", "desc": "홀: 기준에서 이만큼 벗어나면 자석 (ADC) [가정: 5 mm에서 약 400]"},
@@ -85,6 +87,6 @@ export const CONFIG = [
   {"name": "door_rail_hold", "def": 0, "lo": 0, "hi": 1, "keep": true, "group": "misc", "desc": "1 = 문이 열려도 레일 모터는 붙잡음 (기본은 ③-B대로 끔)"},
   {"name": "door_ignore", "def": 0, "lo": 0, "hi": 1, "keep": false, "group": "temp", "desc": "1 = 앞문 리드를 안 봄 (케이스 달기 전)"},
   {"name": "lock_ignore", "def": 0, "lo": 0, "hi": 1, "keep": false, "group": "temp", "desc": "1 = 축끼리 인터록을 안 봄 (덜 조립된 기계에서 축 하나씩)"},
-  {"name": "jog_free", "def": 0, "lo": 0, "hi": 1, "keep": false, "group": "temp", "desc": "1 = 원점 전 순환 · 정렬 JOG 한도를 풂 (한 번에 10바퀴, 속도는 rail_v · rot_v까지 — 책상 시험)"},
+  {"name": "jog_free", "def": 0, "lo": 0, "hi": 1, "keep": false, "group": "temp", "desc": "1 = 원점 전 순환 · 정렬 JOG 한도 풂 (책상 시험)"},
   {"name": "fast", "def": 0, "lo": 0, "hi": 1, "keep": false, "group": "temp", "desc": "1 = 연속 동작 빠른 모드 (protocol3 7절)"},
 ];

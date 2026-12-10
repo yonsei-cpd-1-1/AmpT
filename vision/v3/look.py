@@ -45,8 +45,8 @@ class Blob:
 
     @property
     def score(self) -> float:
-        """앞쪽 점 점수 = 둘레 유리보다 밝은 정도 + 유리 색과의 차이."""
-        return self.light_rel + self.chroma
+        """앞쪽 점 점수 = 유리 색과의 차이 + 둘레 유리보다 밝은 정도 × FRONT_LIGHT_W (12/8 기계 사진으로 다시 맞춤)."""
+        return self.chroma + C.FRONT_LIGHT_W * self.light_rel
 
 
 @dataclass
@@ -263,7 +263,8 @@ def _blobs(img: np.ndarray, ppm: float, zone: tuple[int, int, int, int], gains, 
         elif b.width_frac >= C.RING_MIN_FRAC:
             b.side = "ring"
         else:
-            b.side = "front" if (b.score >= C.FRONT_SCORE_MIN and area >= C.FRONT_AREA_MM2) else "back"
+            b.side = "front" if (b.chroma >= C.FRONT_CHROMA_MIN and b.score >= C.FRONT_SCORE_MIN
+                                 and area >= C.FRONT_AREA_MM2) else "back"
         out.append(b)
     return out
 
